@@ -27,6 +27,8 @@ jobs:
         env:
           # Verifies a real Sigstore-signed release against the public transparency log.
           HOTPROD_ONLINE_TESTS: "1"
+          # Authenticated GitHub API calls: the anonymous rate limit is shared across runners.
+          GITHUB_TOKEN: ${{ github.token }}
       - run: npm run build
       - name: Package contents
         run: npm pack --dry-run
