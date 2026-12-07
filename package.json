@@ -1,7 +1,6 @@
 {
   "name": "next-hotprod",
   "version": "0.1.0",
-  "private": true,
   "description": "Signed, pull-based hot swaps for self-hosted Next.js: no new container, no upload endpoint, automatic rollback.",
   "keywords": [
     "nextjs",
@@ -13,6 +12,14 @@
     "ed25519",
     "sigstore"
   ],
+  "homepage": "https://github.com/suprraz/next-hotprod#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/suprraz/next-hotprod.git"
+  },
+  "bugs": {
+    "url": "https://github.com/suprraz/next-hotprod/issues"
+  },
   "license": "MIT",
   "type": "module",
   "bin": {
