@@ -1,6 +1,9 @@
-# Publishes to npm with trusted publishing (OIDC): no npm token is stored anywhere.
+# Stages a release on npm with trusted publishing (OIDC): no npm token is stored anywhere, and CI
+# can't make a version public on its own. A maintainer approves it with 2FA on npmjs.com
+# (Staged Packages) or with `npm stage approve <id>`.
 # npm side: package settings > Trusted publisher > GitHub Actions, repo suprraz/next-hotprod,
-# workflow publish.yml. Run it from the Actions tab after bumping `version` in package.json.
+# workflow publish.yml, `npm publish` not allowed. Run it from the Actions tab after bumping
+# `version` in package.json.
 name: Publish to npm
 
 on:
@@ -20,16 +23,12 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      # Trusted publishing needs npm 11.5.1 or later.
-      - run: npm install -g npm@^11.5.1
+      # Trusted publishing and `npm stage` need a recent npm.
+      - run: npm install -g npm@11
       - run: npm ci
       - run: npm run check
         env:
           HOTPROD_ONLINE_TESTS: "1"
           GITHUB_TOKEN: ${{ github.token }}
       # prepare builds dist/ before packing.
-      - run: npm publish --access public
-        env:
-          # Only for the very first publish (npm can't attach a trusted publisher to a name that
-          # doesn't exist yet). Delete the NPM_TOKEN secret once trusted publishing is set up.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - run: npm stage publish --access public
