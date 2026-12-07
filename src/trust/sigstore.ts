@@ -16,8 +16,9 @@ export const GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.co
 
 export interface SigstoreTrustOptions {
   /**
-   * The exact certificate identity to trust. For GitHub Actions:
-   * `https://github.com/<owner>/<repo>/.github/workflows/<file>.yml@refs/heads/<branch>`
+   * The exact certificate identity to trust. For GitHub Actions, the workflow:
+   * `https://github.com/<owner>/<repo>/.github/workflows/<file>.yml@refs/heads/<branch>`.
+   * Other CI systems and cloud service accounts sign as an email address; give that, with `issuer`.
    */
   identity: string;
   /** OIDC issuer of the identity. Default: GitHub Actions. */
@@ -44,7 +45,8 @@ export interface SigstoreTrust extends Trust {
 }
 
 export function sigstoreTrust(o: SigstoreTrustOptions): SigstoreTrust {
-  if (!/^https:\/\/\S+$/.test(o.identity)) throw new Error(`sigstore identity must be an https URI: ${o.identity}`);
+  const isEmail = /^[^\s@/]+@[^\s@/]+$/.test(o.identity);
+  if (!isEmail && !/^https:\/\/\S+$/.test(o.identity)) throw new Error(`sigstore identity must be an https URI or an email address: ${o.identity}`);
   const issuer = o.issuer ?? GITHUB_ACTIONS_ISSUER;
   let cached: { verifier: BundleVerifier; at: number } | undefined;
 
@@ -54,7 +56,12 @@ export function sigstoreTrust(o: SigstoreTrustOptions): SigstoreTrust {
     const sigstore = await loadSigstore();
     let v: BundleVerifier;
     try {
-      v = await sigstore.createVerifier({ certificateIdentityURI: o.identity, certificateIssuer: issuer, tufCachePath: o.tufCachePath, tufMirrorURL: o.tufMirrorURL });
+      v = await sigstore.createVerifier({
+        ...(isEmail ? { certificateIdentityEmail: o.identity } : { certificateIdentityURI: o.identity }),
+        certificateIssuer: issuer,
+        tufCachePath: o.tufCachePath,
+        tufMirrorURL: o.tufMirrorURL,
+      });
     } catch (e) {
       // Couldn't fetch Sigstore's trust root: says nothing about the release, so try it again later.
       throw Object.assign(new Error(`could not load Sigstore's trust root: ${e instanceof Error ? e.message : String(e)}`), { retryable: true });

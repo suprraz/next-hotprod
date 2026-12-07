@@ -60,8 +60,10 @@ describe("keyless (sigstore) trust", () => {
     await expect(verifyEnvelope(JSON.stringify(dsse), { app: "demo", trust })).rejects.toThrow(/not a message signature/);
   });
 
-  it("only accepts an https identity", () => {
-    expect(() => sigstoreTrust({ identity: "me@example.com" })).toThrow(/https/);
+  it("accepts an https URI or an email address as the identity", () => {
+    expect(() => sigstoreTrust({ identity: "http://example.com/x" })).toThrow(/https URI or an email/);
+    expect(() => sigstoreTrust({ identity: "not an identity" })).toThrow(/https URI or an email/);
+    expect(sigstoreTrust({ identity: "ci@example.iam.gserviceaccount.com", issuer: "https://accounts.google.com" }).describe).toContain("@");
   });
 
   it("without the optional sigstore package, says how to get it", async () => {

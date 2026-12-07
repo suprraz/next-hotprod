@@ -119,7 +119,7 @@ releases but cannot make a server run its code. New sources are small; see
 | `HOTPROD_SOURCE` | none: just run the app | see above |
 | `HOTPROD_APP` | | app name releases must be signed for |
 | `HOTPROD_PUBLIC_KEYS` | | trusted public keys, comma separated (several for key rotation) |
-| `HOTPROD_SIGSTORE_IDENTITY` | | keyless: the exact signer identity to trust (see above) |
+| `HOTPROD_SIGSTORE_IDENTITY` | | keyless: the exact signer identity to trust: a GitHub workflow URI (see above), or an email for other CI systems and cloud service accounts |
 | `HOTPROD_SIGSTORE_ISSUER` | GitHub Actions | keyless: the identity's OIDC issuer |
 | `HOTPROD_TOKEN` | | read-only token for a private source |
 | `HOTPROD_TAG_PREFIX` | `hotprod-` | GitHub release tag prefix |
