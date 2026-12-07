@@ -56,3 +56,6 @@ row to the README's sources table.
 
 Bump `version` in `package.json`, update the changelog in the release notes, `npm run check`,
 `npm run build`, `npm publish --provenance` from CI.
+
+`prepare` builds `dist/`, so the package also installs straight from git
+(`npm install github:suprraz/next-hotprod#<commit>`) before or between npm releases.

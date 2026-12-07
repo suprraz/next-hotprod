@@ -42,6 +42,7 @@
   },
   "scripts": {
     "build": "esbuild src/cli.ts src/index.ts --bundle --platform=node --target=node22 --format=esm --outdir=dist --out-extension:.js=.mjs && tsc -p tsconfig.build.json && node scripts/fix-dts.mjs",
+    "prepare": "npm run build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test"
