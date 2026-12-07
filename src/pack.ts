@@ -3,7 +3,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ID, signManifest, type Manifest } from "./manifest.ts";
+import { checkManifest, ID, signManifest, type Envelope, type Manifest } from "./manifest.ts";
+import { sigstoreSign } from "./trust/sigstore.ts";
 
 export interface PackOptions {
   app: string;
@@ -16,7 +17,10 @@ export interface PackOptions {
   activateInSeconds?: number;
   /** Security fix: pages from the previous release must not keep reaching it. */
   noSkew?: boolean;
-  privateKey: string;
+  /** ed25519 signing key (base64 PKCS#8). Give this, `keyless`, or both. */
+  privateKey?: string;
+  /** Also sign keylessly with Sigstore (CI with an OIDC identity; needs the `sigstore` package). */
+  keyless?: boolean;
   outDir: string;
   /** Exactly one of: a Next.js project with `output: "standalone"` already built, a ready folder, or a ready tarball. */
   nextProject?: string;
@@ -41,8 +45,9 @@ function assembleNext(project: string, into: string) {
 }
 
 /** Build `<out>/<id>.tgz` and the signed `<out>/release.json` for it. */
-export function pack(o: PackOptions): { manifest: Manifest; tarball: string; envelope: string } {
+export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarball: string; envelope: string }> {
   if (!ID.test(o.id)) throw new Error(`bad release id ${o.id}`);
+  if (!o.privateKey && !o.keyless) throw new Error("nothing to sign with: give a signing key, keyless, or both");
   if ([o.nextProject, o.dir, o.tarball].filter(Boolean).length !== 1) throw new Error("give exactly one of --next, --dir, --tarball");
   fs.mkdirSync(o.outDir, { recursive: true });
   const out = path.join(o.outDir, `${o.id}.tgz`);
@@ -76,6 +81,9 @@ export function pack(o: PackOptions): { manifest: Manifest; tarball: string; env
     ...(o.activateInSeconds ? { activateAt: new Date(now.getTime() + o.activateInSeconds * 1000).toISOString() } : {}),
   };
   const envelope = path.join(o.outDir, "release.json");
-  fs.writeFileSync(envelope, JSON.stringify(signManifest(manifest, o.privateKey), null, 2) + "\n");
+  checkManifest(manifest);
+  const signed: Envelope = o.privateKey ? signManifest(manifest, o.privateKey) : { signed: JSON.stringify(manifest), signatures: [] };
+  if (o.keyless) signed.sigstore = await sigstoreSign(Buffer.from(signed.signed, "utf8"));
+  fs.writeFileSync(envelope, JSON.stringify(signed, null, 2) + "\n");
   return { manifest, tarball: out, envelope };
 }

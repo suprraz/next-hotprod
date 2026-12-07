@@ -290,6 +290,8 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
         if (offer !== undefined) await swapTo(offer ? { kind: "release", offer } : { kind: "baked" });
       } catch (e) {
         log("error", "release check failed; still serving the previous one", { release: current?.id, err: String(e) });
+        // A temporary failure (not a bad release): make the source offer it again next time.
+        if ((e as { retryable?: boolean }).retryable) o.source.reset?.();
       }
       if (booted && !current && !stopped) {
         // Every fallback failed: try the floor once more, else let the process be replaced.

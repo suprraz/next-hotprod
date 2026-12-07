@@ -5,6 +5,7 @@ import { startEngine, type Engine } from "../src/engine.ts";
 import { generateKeyPair } from "../src/manifest.ts";
 import { pack } from "../src/pack.ts";
 import { folderSource } from "../src/sources/index.ts";
+import { keyTrust } from "../src/trust/index.ts";
 import { fakeApp, freePort, get, tmpdir, type Mode } from "./helpers.ts";
 
 const k = generateKeyPair();
@@ -18,10 +19,10 @@ function channel() {
   const dir = tmpdir();
   return {
     dir,
-    publish(id: string, version: number, mode: Mode = "ok", activateInSeconds?: number) {
+    async publish(id: string, version: number, mode: Mode = "ok", activateInSeconds?: number) {
       const src = tmpdir();
       fakeApp(src, id, mode);
-      pack({ app: "demo", id, version, privateKey: k.privateKey, outDir: dir, dir: src, activateInSeconds });
+      await pack({ app: "demo", id, version, privateKey: k.privateKey, outDir: dir, dir: src, activateInSeconds });
     },
   };
 }
@@ -37,7 +38,7 @@ async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0,
     bakedDir: baked,
     bakedId: "baked",
     releaseRoot: root,
-    source: folderSource(ch.dir, { app: "demo", publicKeys: [k.publicKey] }),
+    source: folderSource(ch.dir, { app: "demo", trust: keyTrust([k.publicKey]) }),
     pollMs: 3_600_000,
     watchMs: 1_500,
     drainMs: 1_000,
@@ -55,7 +56,7 @@ describe("engine", () => {
     const ch = channel();
     const { engine, port, root } = await boot(ch);
     expect((await get(port)).body).toBe("baked");
-    ch.publish("r1", 1);
+    await ch.publish("r1", 1);
     await engine.check();
     expect(engine.current()).toBe("r1");
     expect((await get(port)).body).toBe("r1");
@@ -66,13 +67,13 @@ describe("engine", () => {
   it("never goes back to an older version, even after a restart", async () => {
     const ch = channel();
     const root = tmpdir();
-    ch.publish("r5", 5);
+    await ch.publish("r5", 5);
     const a = await boot(ch, root);
     expect(a.engine.current()).toBe("r5");
     await a.engine.stop();
     engines.splice(engines.indexOf(a.engine), 1);
 
-    ch.publish("r4", 4); // replayed older release
+    await ch.publish("r4", 4); // replayed older release
     const b = await boot(ch, root);
     // The replayed r4 is refused; the server stays on r5, the last release that worked.
     expect(b.engine.current()).toBe("r5");
@@ -81,9 +82,9 @@ describe("engine", () => {
 
   it("keeps serving the old release when a new one never becomes healthy", async () => {
     const ch = channel();
-    ch.publish("r1", 1);
+    await ch.publish("r1", 1);
     const { engine, port, logs } = await boot(ch);
-    ch.publish("r2", 2, "never-healthy");
+    await ch.publish("r2", 2, "never-healthy");
     await engine.check();
     expect(engine.current()).toBe("r1");
     expect((await get(port)).body).toBe("r1");
@@ -92,9 +93,9 @@ describe("engine", () => {
 
   it("rolls back to the previous server when the new one crashes after going live", async () => {
     const ch = channel();
-    ch.publish("r1", 1);
+    await ch.publish("r1", 1);
     const { engine, port, logs, root } = await boot(ch);
-    ch.publish("r2", 2, "crash-soon");
+    await ch.publish("r2", 2, "crash-soon");
     await engine.check();
     expect(engine.current()).toBe("r1");
     expect((await get(port)).body).toBe("r1");
@@ -107,9 +108,9 @@ describe("engine", () => {
 
   it("rolls back when the new server turns unhealthy after going live", async () => {
     const ch = channel();
-    ch.publish("r1", 1);
+    await ch.publish("r1", 1);
     const { engine, port } = await boot(ch);
-    ch.publish("r2", 2, "sick-soon");
+    await ch.publish("r2", 2, "sick-soon");
     await engine.check();
     expect(engine.current()).toBe("r1");
     expect((await get(port)).body).toBe("r1");
@@ -117,11 +118,11 @@ describe("engine", () => {
 
   it("recovers with the next good release after a bad one", async () => {
     const ch = channel();
-    ch.publish("r1", 1);
+    await ch.publish("r1", 1);
     const { engine, port } = await boot(ch);
-    ch.publish("r2", 2, "crash-soon");
+    await ch.publish("r2", 2, "crash-soon");
     await engine.check();
-    ch.publish("r3", 3);
+    await ch.publish("r3", 3);
     await engine.check();
     expect(engine.current()).toBe("r3");
     expect((await get(port)).body).toBe("r3");
@@ -129,10 +130,10 @@ describe("engine", () => {
 
   it("synchronized switch: two servers start a release early and switch to it together", async () => {
     const ch = channel();
-    ch.publish("r1", 1);
+    await ch.publish("r1", 1);
     const a = await boot(ch);
     const b = await boot(ch);
-    ch.publish("r2", 2, "ok", 2);
+    await ch.publish("r2", 2, "ok", 2);
     const t0 = Date.now();
     const checks = [a.engine.check(), b.engine.check()];
     await new Promise((r) => setTimeout(r, 1_000));
@@ -149,9 +150,9 @@ describe("engine", () => {
 
   it("skew protection: requests from old pages reach the old server until the window ends", async () => {
     const ch = channel();
-    ch.publish("r1", 1);
+    await ch.publish("r1", 1);
     const { engine, port } = await boot(ch, tmpdir(), 2_500);
-    ch.publish("r2", 2);
+    await ch.publish("r2", 2);
     await engine.check();
     expect((await get(port)).body).toBe("r2");
     expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r1");
@@ -162,21 +163,21 @@ describe("engine", () => {
 
   it("a release signed --no-skew cuts old pages off the previous release at once", async () => {
     const ch = channel();
-    ch.publish("r1", 1);
+    await ch.publish("r1", 1);
     const { engine, port } = await boot(ch, tmpdir(), 5_000);
     const src = tmpdir();
     fakeApp(src, "r2");
-    pack({ app: "demo", id: "r2", version: 2, privateKey: k.privateKey, outDir: ch.dir, dir: src, noSkew: true });
+    await pack({ app: "demo", id: "r2", version: 2, privateKey: k.privateKey, outDir: ch.dir, dir: src, noSkew: true });
     await engine.check();
     expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r2");
   });
 
   it("shutting down during the watch window does not mark the release bad", async () => {
     const ch = channel();
-    ch.publish("r1", 1);
+    await ch.publish("r1", 1);
     const root = tmpdir();
     const { engine } = await boot(ch, root);
-    ch.publish("r2", 2);
+    await ch.publish("r2", 2);
     const swap = engine.check();
     await new Promise((r) => setTimeout(r, 700));
     expect(engine.current()).toBe("r2");
@@ -194,9 +195,9 @@ describe("engine", () => {
   it("after a restart, runs the last good release if the newest one is bad", async () => {
     const ch = channel();
     const root = tmpdir();
-    ch.publish("r1", 1);
+    await ch.publish("r1", 1);
     const a = await boot(ch, root);
-    ch.publish("r2", 2, "crash-soon");
+    await ch.publish("r2", 2, "crash-soon");
     await a.engine.check();
     expect(a.engine.current()).toBe("r1");
     await a.engine.stop();

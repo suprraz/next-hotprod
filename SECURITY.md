@@ -11,15 +11,18 @@ signing key", and even they cannot make it go backwards.
 | The network path to the source | Withhold or delay releases | TLS, then signatures: altered bytes fail verification |
 | The release host (bucket, CDN, GitHub repo or account) | Withhold releases, delete them, re-serve old ones | Without the key they can't sign; old ones are refused (version), stale ones expire; a missing release means "keep what runs", never "go back" |
 | The CI build job (a malicious dependency) | Ship whatever that build produces, signed | Nothing stops this: it is your code. Keep the signing key out of the build job so it can't be stolen and reused later |
-| The signing key | Ship any code | Keep it in one CI secret; rotate by adding a new public key, then removing the old one |
+| The signing key | Ship any code | Keep it in one CI secret; rotate by adding a new public key, then removing the old one. Or sign keylessly: then there is no key |
+| With keyless signing: the trusted workflow on the trusted branch | Ship any code | Protect that branch and workflow file as you would a key. Other repos, workflows and branches are refused |
 | A client of the app | Send an old `x-deployment-id` to reach the previous build during the skew window | Sign security fixes with `--no-skew` |
 | The server's disk | Everything | Out of scope |
 
 ## What the server checks, in order
 
 1. `release.json` is at most 64 KB and parses as an envelope.
-2. **Signature**: ed25519, by a key in `HOTPROD_PUBLIC_KEYS`, over the exact bytes of the manifest.
-   Nothing in the manifest is read before this passes.
+2. **Signature** over the exact bytes of the manifest, before anything in it is read: ed25519 by a
+   key in `HOTPROD_PUBLIC_KEYS`, or (keyless) a Sigstore message signature whose certificate names
+   exactly `HOTPROD_SIGSTORE_IDENTITY`, issued by Sigstore's CA and recorded in its transparency
+   log. A DSSE attestation is not accepted in place of a signature.
 3. **Manifest**: well-formed fields; `id` limited to `[A-Za-z0-9._-]{1,64}` (it becomes a path).
 4. **App**: `app` equals `HOTPROD_APP`, so a key shared by several apps can't cross them.
 5. **Expiry**: `expires` is in the future (freeze protection: a host can't pin you to an old
@@ -44,8 +47,10 @@ signing key", and even they cannot make it go backwards.
 ## Known gaps
 
 - One signature is enough; there is no threshold of signers yet.
-- The signing key is a long-lived secret. Keyless signing (Sigstore with GitHub OIDC) or a KMS
-  key is on the roadmap.
+- With keys, the signing key is a long-lived secret (keyless signing avoids it; KMS-held keys are
+  on the roadmap).
+- Keyless signing trusts GitHub's OIDC issuer and Sigstore's public infrastructure, and puts the
+  signer's repository and workflow names in public logs.
 - The high-water mark is only as durable as `HOTPROD_ROOT`. On ephemeral disks, set
   `HOTPROD_MIN_VERSION` (for example to the version your image was built from).
 - A release that rolls back on one server does not roll back the others.

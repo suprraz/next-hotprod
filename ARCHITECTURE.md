@@ -7,7 +7,8 @@ About 1,400 lines of TypeScript with no runtime dependencies. Node runs the sour
 
 | File | Job |
 |---|---|
-| `src/manifest.ts` | The release format: manifest fields, the signed envelope, ed25519 keys, `signManifest` and `verifyEnvelope`. The only cryptography. |
+| `src/manifest.ts` | The release format: manifest fields, the signed envelope, ed25519 keys, `signManifest`, and `verifyEnvelope` (trust check first, then the manifest). |
+| `src/trust/` | Who may sign: `keyTrust` (ed25519 keys), `sigstoreTrust` (keyless: an exact Sigstore identity, via the optional `sigstore` package), `anyTrust`. |
 | `src/sources/types.ts` | `Source` and `Offer`: the contract between where releases live and the engine. |
 | `src/sources/install.ts` | `verifiedOffer` (release.json text to a checked Offer) and `installTarball` (download, hash check, unpack). Every signed source goes through both. |
 | `src/sources/github.ts`, `url.ts`, `folder.ts` | The three sources. Each only finds `release.json` and opens `<id>.tgz`. |
@@ -40,7 +41,9 @@ These are the rules a change must not break. Each has a test, except 5, which is
    through one queue in the engine.
 6. **The baked app is the floor.** If nothing else runs, it does; if even it fails, the process
    exits so the orchestrator replaces it.
-7. **Secrets don't leak.** The token is never sent across a redirect; the signing key is only read
+7. **A signature covers exact bytes.** Every trust verifies over `envelope.signed` as sent, and
+   the manifest is parsed only afterwards. Keyless accepts only message signatures, not attestations.
+8. **Secrets don't leak.** The token is never sent across a redirect; the signing key is only read
    by `pack`.
 
 ## Tests

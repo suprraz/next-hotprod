@@ -13,13 +13,13 @@ a running server in seconds: no new container, no upload endpoint, automatic rol
   traffic goes straight back and that release is never tried again.
 - **Old pages keep working.** For a few minutes after a swap, navigations and form submits from
   pages the old build rendered still reach the old server.
-- **Small.** No runtime dependencies. Node 22.18+, `tar`, a Next.js `output: "standalone"` build.
+- **Small.** No runtime dependencies (keyless signing optionally uses `sigstore`). Node 22.18+, `tar`, a Next.js `output: "standalone"` build.
 
 > Status: prototype, running against one production app. APIs and formats may change before 1.0.
 
 ## Quick start
 
-**1. Make a key pair** (once):
+**1. Make a key pair** (once), or skip this and [sign keylessly](#keyless-signing):
 
 ```sh
 npx next-hotprod keygen
@@ -36,8 +36,9 @@ HOTPROD_SIGNING_KEY=... npx next-hotprod pack --app my-app --id $ID --next . --o
 gh release create hotprod-$ID rel/$ID.tgz rel/release.json --latest=false
 ```
 
-[`examples/github-actions.yml`](examples/github-actions.yml) is a complete workflow that keeps the
-signing key away from the job that runs your build.
+[`examples/github-actions.yml`](examples/github-actions.yml) is a complete workflow: it signs
+keylessly in a job that installs nothing from your repository, separate from the job that runs
+your build.
 
 **3. Run your server through hotprod** instead of `node server.js`:
 
@@ -71,6 +72,34 @@ server next-hotprod run          proxy on PORT, your app on a private port behin
 The folder the server started from is the floor: if no release can run, that does. After a
 restart the server runs the last release that passed its watch window.
 
+## Keyless signing
+
+Instead of a key, CI can sign with its own identity through [Sigstore](https://www.sigstore.dev):
+GitHub gives each workflow run a short-lived identity token, Sigstore turns it into a certificate
+valid for about 10 minutes that names the workflow, and the server trusts that name. There is no
+signing key to store, leak or rotate.
+
+```sh
+# CI (GitHub Actions job with `permissions: id-token: write`)
+npm i sigstore
+npx next-hotprod pack --keyless --app my-app --id $ID --next . --out rel
+
+# server
+npm i sigstore
+HOTPROD_SIGSTORE_IDENTITY=https://github.com/me/my-app/.github/workflows/hotprod.yml@refs/heads/main \
+  HOTPROD_SOURCE=github:me/my-app HOTPROD_APP=my-app npx next-hotprod run
+```
+
+The identity is exact: another repository, workflow file or branch is refused. Version, expiry and
+hash checks are the same as with keys. `sigstore` is an optional dependency, needed only on
+machines that sign or verify this way, and verification fetches Sigstore's trust root
+(`tuf-repo-cdn.sigstore.dev`) and refreshes it daily.
+
+Signing records the identity (repository, workflow, commit) in Sigstore's **public** transparency
+logs. That's ideal for open-source apps; for a private repository it publishes its name. To move
+from a key to keyless, set both `HOTPROD_PUBLIC_KEYS` and `HOTPROD_SIGSTORE_IDENTITY`: either
+signature is accepted until you remove the key.
+
 ## Release sources
 
 | `HOTPROD_SOURCE` | Where releases come from |
@@ -90,6 +119,8 @@ releases but cannot make a server run its code. New sources are small; see
 | `HOTPROD_SOURCE` | none: just run the app | see above |
 | `HOTPROD_APP` | | app name releases must be signed for |
 | `HOTPROD_PUBLIC_KEYS` | | trusted public keys, comma separated (several for key rotation) |
+| `HOTPROD_SIGSTORE_IDENTITY` | | keyless: the exact signer identity to trust (see above) |
+| `HOTPROD_SIGSTORE_ISSUER` | GitHub Actions | keyless: the identity's OIDC issuer |
 | `HOTPROD_TOKEN` | | read-only token for a private source |
 | `HOTPROD_TAG_PREFIX` | `hotprod-` | GitHub release tag prefix |
 | `PORT` | `3000` | public port; app servers use the next 99 ports |
@@ -115,6 +146,7 @@ Logs are one JSON object per line on stdout (`"src":"hotprod"`).
 | `--expires-days <n>` | default 30; re-sign (re-run CI) before it passes |
 | `--activate-in <s>` | synchronized switch for several servers, see below |
 | `--no-skew` | for security fixes: old pages stop reaching the old code at once |
+| `--keyless` | sign with Sigstore using CI's identity; with `HOTPROD_SIGNING_KEY` set too, signs both ways |
 
 ## Old pages after a swap
 
@@ -148,7 +180,7 @@ that rolls back does so alone.
 - [ARCHITECTURE.md](ARCHITECTURE.md): how the code is laid out and the rules it keeps.
 - [CONTRIBUTING.md](CONTRIBUTING.md): setup, tests, adding a source.
 
-Roadmap: keyless signing (Sigstore / GitHub OIDC) and KMS keys, fleet-wide rollback, error-rate
+Roadmap: KMS-held keys, fleet-wide rollback, error-rate
 checks during the watch window, GitLab and Bitbucket sources, a build-on-server mode.
 
 MIT licensed.

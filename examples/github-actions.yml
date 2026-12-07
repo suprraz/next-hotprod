@@ -1,12 +1,13 @@
-# Example: build a Next.js app, sign it, and publish it as a GitHub Release that servers running
-# `next-hotprod run` with HOTPROD_SOURCE=github:<owner>/<repo> pick up.
+# Example: build a Next.js app, sign it keylessly with Sigstore, and publish it as a GitHub Release
+# that servers running `next-hotprod run` with HOTPROD_SOURCE=github:<owner>/<repo> pick up.
 #
-# Setup, once:
-#   npx next-hotprod keygen
-#   - HOTPROD_SIGNING_KEY  -> repository secret
-#   - HOTPROD_PUBLIC_KEYS  -> repository variable (and the servers' environment)
+# Servers trust this workflow by name, with no key to manage:
+#   HOTPROD_SIGSTORE_IDENTITY=https://github.com/<owner>/<repo>/.github/workflows/hotprod.yml@refs/heads/main
+# (and `npm i sigstore` next to next-hotprod). Signing records the repo and workflow names in
+# Sigstore's public logs; for a private repo, use a key instead: `npx next-hotprod keygen`, put
+# HOTPROD_SIGNING_KEY in a secret, pass it to the Sign step, and drop --keyless.
 # next.config: output: "standalone". Build on the same OS and CPU as your servers.
-name: hotprod release
+name: hotprod release  # save as .github/workflows/hotprod.yml
 
 on:
   workflow_dispatch:
@@ -46,9 +47,11 @@ jobs:
   # Signs and publishes. Installs nothing from your repo.
   publish:
     needs: build
+    if: github.ref == 'refs/heads/main' # the identity servers trust names this branch
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write # lets Sigstore certify this workflow's identity
     steps:
       - uses: actions/setup-node@v4
         with:
@@ -58,12 +61,12 @@ jobs:
           name: release
       - name: Sign
         env:
-          HOTPROD_SIGNING_KEY: ${{ secrets.HOTPROD_SIGNING_KEY }}
-          HOTPROD_PUBLIC_KEYS: ${{ vars.HOTPROD_PUBLIC_KEYS }}
           ID: ${{ needs.build.outputs.id }}
+          HOTPROD_SIGSTORE_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/hotprod.yml@refs/heads/main
         run: |
-          npx --yes next-hotprod@0 pack --app my-app --id "$ID" --commit "$GITHUB_SHA" --tarball release.tgz --out rel
-          npx --yes next-hotprod@0 verify rel/release.json --app my-app --tarball "rel/$ID.tgz"
+          npm install --no-save next-hotprod@0 sigstore@5
+          npx next-hotprod pack --keyless --app my-app --id "$ID" --commit "$GITHUB_SHA" --tarball release.tgz --out rel
+          npx next-hotprod verify rel/release.json --app my-app --tarball "rel/$ID.tgz"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

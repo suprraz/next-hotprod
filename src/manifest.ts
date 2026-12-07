@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { Trust } from "./trust/types.ts";
 
 /**
  * What a release says about itself, and the signed envelope that carries it.
@@ -37,8 +38,12 @@ export interface Manifest {
 }
 
 export interface Envelope {
+  /** The manifest as exact JSON text: what every signature covers. */
   signed: string;
+  /** ed25519 signatures (see trust/keys.ts). */
   signatures: Array<{ keyid: string; sig: string }>;
+  /** Optional Sigstore bundle: a keyless message signature over `signed` (see trust/sigstore.ts). */
+  sigstore?: unknown;
 }
 
 export const ID = /^[A-Za-z0-9._-]{1,64}$/;
@@ -59,7 +64,7 @@ export function generateKeyPair(): KeyPair {
   };
 }
 
-function publicKeyObject(b64: string) {
+export function publicKeyObject(b64: string) {
   const key = crypto.createPublicKey({ key: Buffer.from(b64.trim(), "base64"), format: "der", type: "spki" });
   if (key.asymmetricKeyType !== "ed25519") throw new Error("public key is not ed25519");
   return key;
@@ -93,7 +98,7 @@ export function signManifest(m: Manifest, privateKeyB64: string): Envelope {
   return { signed, signatures: [{ keyid: keyId(pub), sig }] };
 }
 
-function checkManifest(m: Manifest) {
+export function checkManifest(m: Manifest) {
   const bad = (what: string) => new Error(`invalid manifest: ${what}`);
   if (m.schema !== 1) throw bad("schema");
   if (typeof m.app !== "string" || !ID.test(m.app)) throw bad("app");
@@ -109,33 +114,24 @@ function checkManifest(m: Manifest) {
 }
 
 export interface VerifyOptions {
-  publicKeys: string[];
   app: string;
+  /** Who may sign (see trust/). */
+  trust: Trust;
   now?: Date;
 }
 
 /**
- * Checks an envelope's signature, then the manifest inside it. Throws on anything wrong; returns
- * the manifest only if a trusted key signed exactly these bytes, for this app, and it hasn't expired.
- * Version ordering is the caller's job (it needs the high-water mark).
+ * Checks an envelope's signature with `trust`, then the manifest inside it. Throws on anything
+ * wrong; returns the manifest only if a trusted signer signed exactly these bytes, for this app,
+ * and it hasn't expired. Version ordering is the caller's job (it needs the high-water mark).
  */
-export function verifyEnvelope(text: string, opts: VerifyOptions): Manifest {
-  if (opts.publicKeys.length === 0) throw new Error("no trusted public keys configured");
+export async function verifyEnvelope(text: string, opts: VerifyOptions): Promise<Manifest> {
   if (text.length > 64 * 1024) throw new Error("release.json too large");
   const env = JSON.parse(text) as Partial<Envelope>;
-  if (typeof env.signed !== "string" || !Array.isArray(env.signatures)) throw new Error("not a release envelope");
-  const bytes = Buffer.from(env.signed, "utf8");
-  const trusted = new Map(opts.publicKeys.map((k) => [keyId(k), publicKeyObject(k)]));
-  const ok = env.signatures.some((s) => {
-    const key = s && typeof s.keyid === "string" ? trusted.get(s.keyid) : undefined;
-    if (!key || typeof s.sig !== "string") return false;
-    try {
-      return crypto.verify(null, bytes, key, Buffer.from(s.sig, "base64"));
-    } catch {
-      return false;
-    }
-  });
-  if (!ok) throw new Error("no valid signature from a trusted key");
+  if (typeof env.signed !== "string") throw new Error("not a release envelope");
+  if (env.signatures !== undefined && !Array.isArray(env.signatures)) throw new Error("not a release envelope");
+  await opts.trust.check({ signed: env.signed, signatures: env.signatures ?? [], sigstore: env.sigstore });
+  // Only now is anything inside `signed` read.
   const m = JSON.parse(env.signed) as Manifest;
   checkManifest(m);
   if (m.app !== opts.app) throw new Error(`release is for app "${m.app}", not "${opts.app}"`);

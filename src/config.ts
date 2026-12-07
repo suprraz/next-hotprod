@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import type { EngineOptions } from "./engine.ts";
 import { parsePublicKeys } from "./manifest.ts";
+import { anyTrust, keyTrust, sigstoreTrust, type Trust } from "./trust/index.ts";
 import { folderSource, githubSource, urlSource, type Source } from "./sources/index.ts";
 
 /**
@@ -13,7 +14,7 @@ type Env = Record<string, string | undefined>;
  * The signed source the environment describes, or null when HOTPROD_SOURCE is unset.
  *   HOTPROD_SOURCE       github:owner/repo | https://host/path/ | /local/folder
  *   HOTPROD_APP          app name releases must be signed for
- *   HOTPROD_PUBLIC_KEYS  trusted ed25519 public keys (from `next-hotprod keygen`), comma separated
+ *   who may sign         see trustFromEnv
  *   HOTPROD_TOKEN        optional read-only token (GitHub: fine-grained, Contents: read)
  *   HOTPROD_TAG_PREFIX   GitHub release tag prefix, default "hotprod-"
  */
@@ -22,14 +23,31 @@ export function sourceFromEnv(env: Env = process.env): Source | null {
   if (!spec) return null;
   const app = env.HOTPROD_APP;
   if (!app) throw new Error("HOTPROD_APP is required with HOTPROD_SOURCE");
-  const publicKeys = parsePublicKeys(env.HOTPROD_PUBLIC_KEYS);
-  if (publicKeys.length === 0) throw new Error("HOTPROD_PUBLIC_KEYS is required with HOTPROD_SOURCE");
-  const trust = { app, publicKeys };
+  const trust = { app, trust: trustFromEnv(env) };
   const token = env.HOTPROD_TOKEN || undefined;
   if (spec.startsWith("github:")) return githubSource(spec.slice("github:".length), { ...trust, token, tagPrefix: env.HOTPROD_TAG_PREFIX });
   if (spec.startsWith("https://")) return urlSource(spec, { ...trust, token });
   if (/^[a-z]+:\/\//.test(spec) && !spec.startsWith("file://")) throw new Error("HOTPROD_SOURCE must be github:, https:// or a local folder");
   return folderSource(spec.replace(/^file:\/\//, ""), trust);
+}
+
+/**
+ * Who may sign releases. At least one of:
+ *   HOTPROD_PUBLIC_KEYS        ed25519 public keys, comma separated
+ *   HOTPROD_SIGSTORE_IDENTITY  keyless: the exact signer identity, e.g.
+ *                              https://github.com/o/r/.github/workflows/release.yml@refs/heads/main
+ *   HOTPROD_SIGSTORE_ISSUER    its OIDC issuer (default: GitHub Actions)
+ * With both, a release signed either way is accepted (for moving from keys to keyless).
+ */
+export function trustFromEnv(env: Env = process.env): Trust {
+  const trusts: Trust[] = [];
+  const keys = parsePublicKeys(env.HOTPROD_PUBLIC_KEYS);
+  if (keys.length) trusts.push(keyTrust(keys));
+  if (env.HOTPROD_SIGSTORE_IDENTITY) {
+    trusts.push(sigstoreTrust({ identity: env.HOTPROD_SIGSTORE_IDENTITY, issuer: env.HOTPROD_SIGSTORE_ISSUER || undefined }));
+  }
+  if (!trusts.length) throw new Error("set HOTPROD_PUBLIC_KEYS or HOTPROD_SIGSTORE_IDENTITY to say who may sign releases");
+  return anyTrust(trusts);
 }
 
 /**

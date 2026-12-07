@@ -1,4 +1,5 @@
 import type { Readable } from "node:stream";
+import type { Trust } from "../trust/types.ts";
 
 /**
  * A source answers one question: "what is the newest release?". Sources only ever pull; nothing
@@ -42,6 +43,6 @@ export interface Fetcher {
 export interface TrustOptions {
   /** App name releases must be signed for. */
   app: string;
-  /** Trusted ed25519 public keys (base64 SPKI). */
-  publicKeys: string[];
+  /** Who may sign releases: `keyTrust(publicKeys)`, `sigstoreTrust({ identity })`, or `anyTrust([...])`. */
+  trust: Trust;
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { keyTrust } from "../src/trust/index.ts";
 import { generateKeyPair, keyId, signManifest, verifyEnvelope, type Envelope, type Manifest } from "../src/manifest.ts";
 
 const k = generateKeyPair();
@@ -13,52 +14,52 @@ const m: Manifest = {
   created: new Date().toISOString(),
   expires: new Date(Date.now() + 86_400_000).toISOString(),
 };
-const opts = { app: "demo", publicKeys: [k.publicKey] };
+const opts = { app: "demo", trust: keyTrust([k.publicKey]) };
 
 describe("signed manifests", () => {
-  it("accepts a release signed by a trusted key", () => {
+  it("accepts a release signed by a trusted key", async () => {
     const env = signManifest(m, k.privateKey);
     expect(env.signatures[0].keyid).toBe(keyId(k.publicKey));
-    expect(verifyEnvelope(JSON.stringify(env), opts)).toEqual(m);
+    expect(await verifyEnvelope(JSON.stringify(env), opts)).toEqual(m);
   });
 
-  it("accepts any of several trusted keys (rotation)", () => {
+  it("accepts any of several trusted keys (rotation)", async () => {
     const env = signManifest(m, other.privateKey);
-    expect(verifyEnvelope(JSON.stringify(env), { app: "demo", publicKeys: [k.publicKey, other.publicKey] }).id).toBe("r1");
+    expect((await verifyEnvelope(JSON.stringify(env), { app: "demo", trust: keyTrust([k.publicKey, other.publicKey]) })).id).toBe("r1");
   });
 
-  it("rejects an untrusted key", () => {
+  it("rejects an untrusted key", async () => {
     const env = signManifest(m, other.privateKey);
-    expect(() => verifyEnvelope(JSON.stringify(env), opts)).toThrow(/trusted key/);
+    await expect(verifyEnvelope(JSON.stringify(env), opts)).rejects.toThrow(/trusted key/);
   });
 
-  it("rejects a signature copied onto a different manifest", () => {
+  it("rejects a signature copied onto a different manifest", async () => {
     const env = signManifest(m, k.privateKey);
     const forged: Envelope = { ...env, signed: JSON.stringify({ ...m, sha256: "b".repeat(64) }) };
-    expect(() => verifyEnvelope(JSON.stringify(forged), opts)).toThrow(/trusted key/);
+    await expect(verifyEnvelope(JSON.stringify(forged), opts)).rejects.toThrow(/trusted key/);
   });
 
-  it("rejects a keyid that claims to be trusted with a bad signature", () => {
+  it("rejects a keyid that claims to be trusted with a bad signature", async () => {
     const env = signManifest(m, other.privateKey);
     env.signatures[0].keyid = keyId(k.publicKey);
-    expect(() => verifyEnvelope(JSON.stringify(env), opts)).toThrow(/trusted key/);
+    await expect(verifyEnvelope(JSON.stringify(env), opts)).rejects.toThrow(/trusted key/);
   });
 
-  it("rejects a release for another app", () => {
+  it("rejects a release for another app", async () => {
     const env = signManifest({ ...m, app: "other" }, k.privateKey);
-    expect(() => verifyEnvelope(JSON.stringify(env), opts)).toThrow(/for app "other"/);
+    await expect(verifyEnvelope(JSON.stringify(env), opts)).rejects.toThrow(/for app "other"/);
   });
 
-  it("rejects an expired release", () => {
+  it("rejects an expired release", async () => {
     const env = signManifest({ ...m, expires: new Date(Date.now() - 1000).toISOString() }, k.privateKey);
-    expect(() => verifyEnvelope(JSON.stringify(env), opts)).toThrow(/expired/);
+    await expect(verifyEnvelope(JSON.stringify(env), opts)).rejects.toThrow(/expired/);
   });
 
-  it("refuses to sign a manifest with an unsafe id", () => {
+  it("refuses to sign a manifest with an unsafe id", async () => {
     expect(() => signManifest({ ...m, id: "../etc" }, k.privateKey)).toThrow(/id/);
   });
 
-  it("requires at least one trusted key", () => {
-    expect(() => verifyEnvelope(JSON.stringify(signManifest(m, k.privateKey)), { app: "demo", publicKeys: [] })).toThrow(/no trusted/);
+  it("requires at least one trusted key", async () => {
+    expect(() => keyTrust([])).toThrow(/no trusted/);
   });
 });

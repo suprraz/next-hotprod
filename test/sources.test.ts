@@ -5,6 +5,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import { generateKeyPair } from "../src/manifest.ts";
+import { keyTrust } from "../src/trust/index.ts";
 import { pack } from "../src/pack.ts";
 import { folderSource, githubSource, httpFetcher, urlSource, type Fetcher } from "../src/sources/index.ts";
 import { fakeApp, tmpdir } from "./helpers.ts";
@@ -13,18 +14,18 @@ const k = generateKeyPair();
 const servers: http.Server[] = [];
 afterEach(() => servers.splice(0).forEach((s) => s.close()));
 
-function release(id: string, version: number, app = "demo") {
+async function release(id: string, version: number, app = "demo") {
   const src = tmpdir();
   fakeApp(src, id);
   const out = tmpdir();
-  pack({ app, id, version, privateKey: k.privateKey, outDir: out, dir: src });
+  await pack({ app, id, version, privateKey: k.privateKey, outDir: out, dir: src });
   return out;
 }
 
 describe("folderSource", () => {
   it("offers a verified release and installs it after checking the hash", async () => {
-    const dir = release("r1", 1);
-    const s = folderSource(dir, { app: "demo", publicKeys: [k.publicKey] });
+    const dir = await release("r1", 1);
+    const s = folderSource(dir, { app: "demo", trust: keyTrust([k.publicKey]) });
     const offer = await s.poll();
     expect(offer).toMatchObject({ id: "r1", version: 1 });
     const root = tmpdir();
@@ -34,22 +35,22 @@ describe("folderSource", () => {
   });
 
   it("refuses to unpack a tarball that doesn't match the manifest", async () => {
-    const dir = release("r1", 1);
+    const dir = await release("r1", 1);
     fs.appendFileSync(path.join(dir, "r1.tgz"), "tampered");
-    const offer = await folderSource(dir, { app: "demo", publicKeys: [k.publicKey] }).poll();
+    const offer = await folderSource(dir, { app: "demo", trust: keyTrust([k.publicKey]) }).poll();
     const root = tmpdir();
     await expect(offer!.install(root)).rejects.toThrow(/larger than|size|sha256/);
     expect(fs.existsSync(path.join(root, "r1"))).toBe(false);
   });
 
   it("rejects a release.json signed with another key", async () => {
-    const dir = release("r1", 1);
-    await expect(folderSource(dir, { app: "demo", publicKeys: [generateKeyPair().publicKey] }).poll()).rejects.toThrow(/trusted key/);
+    const dir = await release("r1", 1);
+    await expect(folderSource(dir, { app: "demo", trust: keyTrust([generateKeyPair().publicKey]) }).poll()).rejects.toThrow(/trusted key/);
   });
 
   it("answers 'unchanged', never 'go back to the baked code', when the release disappears", async () => {
-    const dir = release("r1", 1);
-    const s = folderSource(dir, { app: "demo", publicKeys: [k.publicKey] });
+    const dir = await release("r1", 1);
+    const s = folderSource(dir, { app: "demo", trust: keyTrust([k.publicKey]) });
     expect(await s.poll()).toMatchObject({ id: "r1" });
     const saved = fs.readFileSync(path.join(dir, "release.json"));
     fs.rmSync(path.join(dir, "release.json"));
@@ -62,7 +63,7 @@ describe("folderSource", () => {
 
 describe("urlSource", () => {
   it("reads release.json and the tarball from any static host", async () => {
-    const dir = release("r1", 1);
+    const dir = await release("r1", 1);
     const fetcher: Fetcher = {
       text: async (url) => {
         expect(url).toBe("https://cdn.example/app/release.json");
@@ -73,7 +74,7 @@ describe("urlSource", () => {
         return fs.createReadStream(path.join(dir, "r1.tgz"));
       },
     };
-    const offer = await urlSource("https://cdn.example/app", { app: "demo", publicKeys: [k.publicKey], fetcher }).poll();
+    const offer = await urlSource("https://cdn.example/app", { app: "demo", trust: keyTrust([k.publicKey]), fetcher }).poll();
     expect(fs.existsSync(path.join(await offer!.install(tmpdir()), "server.js"))).toBe(true);
   });
 
@@ -86,17 +87,17 @@ describe("urlSource", () => {
         throw new Error("unreachable");
       },
     };
-    expect(await urlSource("https://cdn.example/app", { app: "demo", publicKeys: [k.publicKey], fetcher }).poll()).toBeUndefined();
+    expect(await urlSource("https://cdn.example/app", { app: "demo", trust: keyTrust([k.publicKey]), fetcher }).poll()).toBeUndefined();
   });
 
   it("refuses plain http", () => {
-    expect(() => urlSource("http://cdn.example/app", { app: "demo", publicKeys: [k.publicKey] })).toThrow(/https/);
+    expect(() => urlSource("http://cdn.example/app", { app: "demo", trust: keyTrust([k.publicKey]) })).toThrow(/https/);
   });
 });
 
 describe("githubSource", () => {
   it("picks the newest hotprod release and downloads its assets", async () => {
-    const dir = release("r2", 2);
+    const dir = await release("r2", 2);
     const files: Record<string, string> = {
       "https://api/repos/o/r/releases?per_page=20": JSON.stringify([
         { tag_name: "v9", draft: false, assets: [] },
@@ -119,7 +120,7 @@ describe("githubSource", () => {
         return fs.createReadStream(path.join(dir, "r2.tgz"));
       },
     };
-    const s = githubSource("o/r", { app: "demo", publicKeys: [k.publicKey], api: "https://api", fetcher });
+    const s = githubSource("o/r", { app: "demo", trust: keyTrust([k.publicKey]), api: "https://api", fetcher });
     const offer = await s.poll();
     expect(offer).toMatchObject({ id: "r2", version: 2 });
     expect(fs.existsSync(path.join(await offer!.install(tmpdir()), "server.js"))).toBe(true);

@@ -2,9 +2,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { parseArgs } from "node:util";
-import { engineOptionsFromEnv, num } from "./config.ts";
+import { engineOptionsFromEnv, num, trustFromEnv } from "./config.ts";
 import { startEngine } from "./engine.ts";
-import { generateKeyPair, keyId, parsePublicKeys, verifyEnvelope } from "./manifest.ts";
+import { generateKeyPair, keyId, verifyEnvelope } from "./manifest.ts";
 import { pack } from "./pack.ts";
 
 const USAGE = `next-hotprod: signed, pull-based code swaps for self-hosted Next.js
@@ -13,14 +13,16 @@ const USAGE = `next-hotprod: signed, pull-based code swaps for self-hosted Next.
       Print a new ed25519 key pair. The signing key goes in CI secrets, the public key on the server.
 
   next-hotprod pack --app <name> --id <id> (--next <project> | --dir <folder> | --tarball <file>)
-                    [--version <n>] [--commit <sha>] [--expires-days 30] [--activate-in <seconds>] [--no-skew] [--out release]
+                    [--version <n>] [--commit <sha>] [--expires-days 30] [--activate-in <seconds>] [--no-skew] [--keyless] [--out release]
       Write <out>/<id>.tgz and the signed <out>/release.json. Signing key: HOTPROD_SIGNING_KEY.
       --activate-in: every server starts the release when it sees it, but switches traffic to it
       only this many seconds after signing, so a fleet switches together.
       --no-skew: old pages don't keep reaching the previous release (use for security fixes).
+      --keyless: also sign with Sigstore using CI's identity (needs the 'sigstore' package and,
+      on GitHub Actions, permission id-token: write). Without HOTPROD_SIGNING_KEY, keyless only.
 
   next-hotprod verify <release.json> --app <name> [--tarball <file>]
-      Check a release against HOTPROD_PUBLIC_KEYS.
+      Check a release against HOTPROD_PUBLIC_KEYS and/or HOTPROD_SIGSTORE_IDENTITY.
 
   next-hotprod run
       Serve the app in HOTPROD_BAKED_DIR (default: current folder) on PORT, and swap in new signed
@@ -49,6 +51,7 @@ async function main(argv: string[]) {
           "expires-days": { type: "string" },
           "activate-in": { type: "string" },
           "no-skew": { type: "boolean" },
+          keyless: { type: "boolean" },
           next: { type: "string" },
           dir: { type: "string" },
           tarball: { type: "string" },
@@ -56,9 +59,10 @@ async function main(argv: string[]) {
         },
       });
       if (!v.app || !v.id) throw new Error("--app and --id are required");
-      const privateKey = env.HOTPROD_SIGNING_KEY;
-      if (!privateKey) throw new Error("HOTPROD_SIGNING_KEY is not set");
-      const r = pack({
+      const privateKey = env.HOTPROD_SIGNING_KEY || undefined;
+      if (!privateKey && !v.keyless) throw new Error("set HOTPROD_SIGNING_KEY, or pass --keyless");
+      const r = await pack({
+        keyless: v.keyless,
         app: v.app,
         id: v.id,
         version: num(v.version),
@@ -82,7 +86,7 @@ async function main(argv: string[]) {
         options: { app: { type: "string" }, tarball: { type: "string" } },
       });
       if (!positionals[0] || !v.app) throw new Error("usage: verify <release.json> --app <name>");
-      const m = verifyEnvelope(fs.readFileSync(positionals[0], "utf8"), { app: v.app, publicKeys: parsePublicKeys(env.HOTPROD_PUBLIC_KEYS) });
+      const m = await verifyEnvelope(fs.readFileSync(positionals[0], "utf8"), { app: v.app, trust: trustFromEnv(env) });
       if (v.tarball) {
         const bytes = fs.readFileSync(v.tarball);
         const sha = crypto.createHash("sha256").update(bytes).digest("hex");

@@ -14,8 +14,8 @@ const MAX_UNSIGNED_TARBALL = 2 * 1024 ** 3;
  * bytes from the network into something the engine will run: signature, app and expiry are checked
  * here; the tarball's hash and size when it is installed.
  */
-export function verifiedOffer(text: string, trust: TrustOptions, openTarball: (id: string) => Promise<Readable>): Offer {
-  const m = verifyEnvelope(text, trust);
+export async function verifiedOffer(text: string, trust: TrustOptions, openTarball: (id: string) => Promise<Readable>): Promise<Offer> {
+  const m = await verifyEnvelope(text, trust);
   return {
     id: m.id,
     version: m.version,
