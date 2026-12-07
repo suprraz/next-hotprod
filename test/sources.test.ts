@@ -61,14 +61,14 @@ describe("urlSource (local folder)", () => {
 });
 
 describe("githubSource", () => {
-  it("picks the newest hotswap release and downloads its assets", async () => {
+  it("picks the newest hotprod release and downloads its assets", async () => {
     const dir = release("r2", 2);
     const files: Record<string, string> = {
       "https://api/repos/o/r/releases?per_page=20": JSON.stringify([
         { tag_name: "v9", draft: false, assets: [] },
-        { tag_name: "hotswap-r3", draft: true, assets: [{ name: "release.json", url: "draft" }] },
+        { tag_name: "hotprod-r3", draft: true, assets: [{ name: "release.json", url: "draft" }] },
         {
-          tag_name: "hotswap-r2",
+          tag_name: "hotprod-r2",
           draft: false,
           assets: [
             { name: "release.json", url: "asset/json" },

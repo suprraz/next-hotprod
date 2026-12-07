@@ -1,13 +1,13 @@
 {
-  "name": "next-hotswap",
+  "name": "next-hotprod",
   "version": "0.0.1",
   "private": true,
   "description": "Signed, pull-based hot swaps for self-hosted Next.js: no new container, no upload endpoint, automatic rollback.",
   "license": "MIT",
   "type": "module",
-  "bin": { "next-hotswap": "dist/cli.mjs" },
+  "bin": { "next-hotprod": "dist/cli.mjs" },
   "exports": { ".": "./dist/index.mjs" },
-  "files": ["dist", "README.md"],
+  "files": ["dist", "README.md", "LICENSE"],
   "engines": { "node": ">=22.18" },
   "scripts": {
     "build": "esbuild src/cli.ts src/index.ts --bundle --platform=node --target=node22 --format=esm --outdir=dist --out-extension:.js=.mjs"

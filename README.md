@@ -1,4 +1,4 @@
-# next-hotswap (prototype)
+# hotprod: `next-hotprod` (prototype)
 
 Ship code to a self-hosted Next.js server in seconds, without a new container, without an upload
 endpoint, and without trusting the place the code is downloaded from.
@@ -14,9 +14,9 @@ Lives in the DapT repo while it is proven on DapT; meant to become its own npm p
 ```
 CI (build job, no secrets)  ->  tarball
 CI (publish job, signing key) ->  release.json = ed25519 signature over {app, id, version, sha256, size, expires}
-                              ->  GitHub Release "hotswap-<id>" with <id>.tgz + release.json
+                              ->  GitHub Release "hotprod-<id>" with <id>.tgz + release.json
 
-server: next-hotswap run
+server: next-hotprod run
   every 30 s  poll the source (ETag; 304s are free)
               verify signature, app, expiry          -> else ignore and log
               version >= high-water mark, not bad   -> else refuse (replay protection)
@@ -44,7 +44,7 @@ restart it runs the last release that passed its watch window.
 - **Freeze**: `expires` (90 days in DapT's workflow) stops an old release from being installed
   forever; re-run the workflow to re-sign.
 - **App binding**: a release is signed for one app name and refused by any other.
-- **Key rotation**: `HOTSWAP_PUBLIC_KEYS` takes several keys; signatures carry a key id.
+- **Key rotation**: `HOTPROD_PUBLIC_KEYS` takes several keys; signatures carry a key id.
 - **Key separation in CI**: the job that runs the build (and npm install scripts) never sees the
   signing key; a separate job with no dependency install signs and publishes.
 - **Read-only token**: a private GitHub repo needs a fine-grained token with "Contents: read" on
@@ -56,44 +56,44 @@ signers, and alerting when a release is refused.
 ## Use
 
 ```sh
-npx next-hotswap keygen     # HOTSWAP_SIGNING_KEY -> CI secret, HOTSWAP_PUBLIC_KEYS -> server
+npx next-hotprod keygen     # HOTPROD_SIGNING_KEY -> CI secret, HOTPROD_PUBLIC_KEYS -> server
 ```
 
 CI, after `next build` with `output: "standalone"`:
 
 ```sh
-HOTSWAP_SIGNING_KEY=... npx next-hotswap pack --app myapp --id "$(date -u +%Y%m%d-%H%M%S)-${SHA::7}" --next . --out release
-gh release create "hotswap-<id>" release/<id>.tgz release/release.json --latest=false
+HOTPROD_SIGNING_KEY=... npx next-hotprod pack --app myapp --id "$(date -u +%Y%m%d-%H%M%S)-${SHA::7}" --next . --out release
+gh release create "hotprod-<id>" release/<id>.tgz release/release.json --latest=false
 ```
 
 Server (replaces `node server.js`):
 
 ```sh
-HOTSWAP_SOURCE=github:me/myapp HOTSWAP_APP=myapp HOTSWAP_PUBLIC_KEYS=... HOTSWAP_TOKEN=... \
-  npx next-hotswap run
+HOTPROD_SOURCE=github:me/myapp HOTPROD_APP=myapp HOTPROD_PUBLIC_KEYS=... HOTPROD_TOKEN=... \
+  npx next-hotprod run
 ```
 
 | Variable | Default | |
 |---|---|---|
-| `HOTSWAP_SOURCE` | (none: just run the baked app) | `github:owner/repo`, an `https://` folder with `release.json` and `<id>.tgz`, or a local folder |
-| `HOTSWAP_APP` | | app name releases must be signed for |
-| `HOTSWAP_PUBLIC_KEYS` | | trusted keys, comma separated |
-| `HOTSWAP_TOKEN` | | read-only token for a private source |
-| `HOTSWAP_TAG_PREFIX` | `hotswap-` | GitHub tag prefix |
+| `HOTPROD_SOURCE` | (none: just run the baked app) | `github:owner/repo`, an `https://` folder with `release.json` and `<id>.tgz`, or a local folder |
+| `HOTPROD_APP` | | app name releases must be signed for |
+| `HOTPROD_PUBLIC_KEYS` | | trusted keys, comma separated |
+| `HOTPROD_TOKEN` | | read-only token for a private source |
+| `HOTPROD_TAG_PREFIX` | `hotprod-` | GitHub tag prefix |
 | `PORT` | 3000 | public port; app servers use the next 99 |
-| `HOTSWAP_BAKED_DIR` | current folder | standalone app to run when there is no release |
-| `HOTSWAP_ROOT` | `~/.next-hotswap/<app>` | unpacked releases and `state.json`; keep it on a persistent disk |
-| `HOTSWAP_HEALTH_PATH` | `/` | answers < 400 when the app is up |
-| `HOTSWAP_POLL_MS` / `HOTSWAP_WATCH_MS` / `HOTSWAP_DRAIN_MS` | 30 s / 60 s / 5 min | |
-| `HOTSWAP_SKEW_MS` | 5 min | old pages keep reaching the old server this long; 0 = off |
-| `HOTSWAP_MIN_VERSION` | 0 | refuse anything older, even with no `state.json` |
+| `HOTPROD_BAKED_DIR` | current folder | standalone app to run when there is no release |
+| `HOTPROD_ROOT` | `~/.next-hotprod/<app>` | unpacked releases and `state.json`; keep it on a persistent disk |
+| `HOTPROD_HEALTH_PATH` | `/` | answers < 400 when the app is up |
+| `HOTPROD_POLL_MS` / `HOTPROD_WATCH_MS` / `HOTPROD_DRAIN_MS` | 30 s / 60 s / 5 min | |
+| `HOTPROD_SKEW_MS` | 5 min | old pages keep reaching the old server this long; 0 = off |
+| `HOTPROD_MIN_VERSION` | 0 | refuse anything older, even with no `state.json` |
 
 ## Old pages after a swap (skew protection)
 
 Nothing reloads while someone is on a page. Build each release with its own Next.js
 `deploymentId` (`NEXT_DEPLOYMENT_ID=<id> next build`): Next.js sends it as `x-deployment-id` on
 client navigations and server actions, and the proxy routes those from the previous release to the
-still-running old server for `HOTSWAP_SKEW_MS` (default 5 min). A form opened before a deploy and
+still-running old server for `HOTPROD_SKEW_MS` (default 5 min). A form opened before a deploy and
 submitted after it reaches the code that rendered it. After the window, the next link click is a
 full page load onto the new release. The previous release's `/_next/static` files are kept too.
 The costs: two app servers in memory for that window, and anyone who sends the old

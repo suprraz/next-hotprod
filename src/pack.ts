@@ -52,7 +52,7 @@ export function pack(o: PackOptions): { manifest: Manifest; tarball: string; env
     let dir = o.dir!;
     let tmp: string | undefined;
     if (o.nextProject) {
-      tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hotswap-pack-"));
+      tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hotprod-pack-"));
       assembleNext(o.nextProject, tmp);
       dir = tmp;
     }

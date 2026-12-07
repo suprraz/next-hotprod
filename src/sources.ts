@@ -195,7 +195,7 @@ export function githubSource(
 ): Source {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(`bad GitHub repo "${repo}" (want owner/name)`);
   const api = opts.api ?? "https://api.github.com";
-  const prefix = opts.tagPrefix ?? "hotswap-";
+  const prefix = opts.tagPrefix ?? "hotprod-";
   const f = opts.fetcher ?? httpFetcher(opts.token, { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" });
   const raw = opts.fetcher ?? httpFetcher(opts.token, { accept: "application/octet-stream" });
   const etag: { value?: string } = {};
@@ -242,7 +242,7 @@ export function githubSource(
  */
 export function httpFetcher(token?: string, headers: Record<string, string> = {}): Fetcher {
   async function get(url: string, extra: Record<string, string> = {}, timeoutMs = 30_000): Promise<Response> {
-    const h: Record<string, string> = { "user-agent": "next-hotswap", ...headers, ...extra };
+    const h: Record<string, string> = { "user-agent": "next-hotprod", ...headers, ...extra };
     if (token) h.authorization = `Bearer ${token}`;
     let res = await fetch(url, { headers: h, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
     for (let hops = 0; res.status >= 300 && res.status < 400 && res.status !== 304; hops++) {

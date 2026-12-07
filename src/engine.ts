@@ -108,7 +108,7 @@ function portFree(port: number): Promise<boolean> {
 }
 
 const defaultLog: Logger = (level, msg, extra = {}) =>
-  console.log(JSON.stringify({ level, src: "hotswap", msg, ...extra }));
+  console.log(JSON.stringify({ level, src: "hotprod", msg, ...extra }));
 
 export async function startEngine(o: EngineOptions): Promise<Engine> {
   const log = o.log ?? defaultLog;
@@ -178,7 +178,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     const child = spawn(process.execPath, ["server.js"], {
       cwd: dir,
       stdio: "inherit",
-      env: { ...process.env, ...o.childEnv?.(id), PORT: String(port), HOSTNAME: "127.0.0.1", HOTSWAP_RELEASE: id },
+      env: { ...process.env, ...o.childEnv?.(id), PORT: String(port), HOSTNAME: "127.0.0.1", HOTPROD_RELEASE: id },
     });
     const b: Backend = {
       id,

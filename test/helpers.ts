@@ -25,7 +25,7 @@ if (mode === "crash-soon") setTimeout(() => process.exit(3), 300);
   );
 }
 
-export function tmpdir(prefix = "hotswap-test-") {
+export function tmpdir(prefix = "hotprod-test-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
