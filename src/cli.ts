@@ -4,13 +4,17 @@ import fs from "node:fs";
 import { parseArgs } from "node:util";
 import { engineOptionsFromEnv, num, trustFromEnv } from "./config.ts";
 import { startEngine } from "./engine.ts";
-import { generateKeyPair, keyId, verifyEnvelope } from "./manifest.ts";
+import { keygen } from "./keygen.ts";
+import { verifyEnvelope } from "./manifest.ts";
 import { pack } from "./pack.ts";
 
 const USAGE = `next-hotprod: signed, pull-based code swaps for self-hosted Next.js
 
-  next-hotprod keygen
-      Print a new ed25519 key pair. The signing key goes in CI secrets, the public key on the server.
+  next-hotprod keygen (--github [--repo owner/repo] | --out <file> | --print)
+      Make an ed25519 key pair and print the public key (HOTPROD_PUBLIC_KEYS, for your servers).
+      The signing key goes to one place only: --github stores it as the Actions secret
+      HOTPROD_SIGNING_KEY with the gh CLI (never on disk), --out writes a mode-600 file,
+      --print writes it to stdout.
 
   next-hotprod pack --app <name> --id <id> (--next <project> | --dir <folder> | --tarball <file>)
                     [--version <n>] [--commit <sha>] [--expires-days 30] [--activate-in <seconds>] [--no-skew] [--keyless] [--out release]
@@ -34,10 +38,13 @@ async function main(argv: string[]) {
   const env = process.env;
   switch (cmd) {
     case "keygen": {
-      const k = generateKeyPair();
-      console.log(`# key id ${keyId(k.publicKey)}`);
-      console.log(`HOTPROD_PUBLIC_KEYS=${k.publicKey}`);
-      console.log(`HOTPROD_SIGNING_KEY=${k.privateKey}`);
+      const { values: v } = parseArgs({
+        args: rest,
+        options: { github: { type: "boolean" }, repo: { type: "string" }, out: { type: "string" }, print: { type: "boolean" } },
+      });
+      // Without --repo, gh uses the repository of the current folder.
+      const github = v.github ? (v.repo ?? "") : undefined;
+      for (const line of await keygen({ out: v.out, github, print: v.print })) console.log(line);
       return;
     }
     case "pack": {

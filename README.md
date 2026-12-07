@@ -22,10 +22,12 @@ a running server in seconds: no new container, no upload endpoint, automatic rol
 **1. Make a key pair** (once), or skip this and [sign keylessly](#keyless-signing):
 
 ```sh
-npx next-hotprod keygen
-# HOTPROD_PUBLIC_KEYS=...   -> your servers
-# HOTPROD_SIGNING_KEY=...   -> a CI secret, nowhere else
+npx next-hotprod keygen --github     # signing key -> Actions secret HOTPROD_SIGNING_KEY, via gh
+# HOTPROD_PUBLIC_KEYS=...            -> your servers
 ```
+
+The signing key is never printed or written to disk. Not on GitHub? `--out <file>` writes it to a
+mode-600 file for your CI's secret store instead.
 
 **2. Build, sign and publish in CI.** Set `output: "standalone"` in `next.config`, then:
 
