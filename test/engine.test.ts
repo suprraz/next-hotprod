@@ -18,10 +18,10 @@ function channel() {
   const dir = tmpdir();
   return {
     dir,
-    publish(id: string, version: number, mode: Mode = "ok") {
+    publish(id: string, version: number, mode: Mode = "ok", activateInSeconds?: number) {
       const src = tmpdir();
       fakeApp(src, id, mode);
-      pack({ app: "demo", id, version, privateKey: k.privateKey, outDir: dir, dir: src });
+      pack({ app: "demo", id, version, privateKey: k.privateKey, outDir: dir, dir: src, activateInSeconds });
     },
   };
 }
@@ -123,6 +123,26 @@ describe("engine", () => {
     await engine.check();
     expect(engine.current()).toBe("r3");
     expect((await get(port)).body).toBe("r3");
+  });
+
+  it("synchronized switch: two servers start a release early and switch to it together", async () => {
+    const ch = channel();
+    ch.publish("r1", 1);
+    const a = await boot(ch);
+    const b = await boot(ch);
+    ch.publish("r2", 2, "ok", 2);
+    const t0 = Date.now();
+    const checks = [a.engine.check(), b.engine.check()];
+    await new Promise((r) => setTimeout(r, 1_000));
+    // Started, but not serving yet.
+    expect((await get(a.port)).body).toBe("r1");
+    expect((await get(b.port)).body).toBe("r1");
+    expect(a.logs.join("\n")).toMatch(/waiting for its activation time/);
+    await new Promise((r) => setTimeout(r, 1_300));
+    expect((await get(a.port)).body).toBe("r2");
+    expect((await get(b.port)).body).toBe("r2");
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(1_900);
+    await Promise.all(checks);
   });
 
   it("after a restart, runs the last good release if the newest one is bad", async () => {

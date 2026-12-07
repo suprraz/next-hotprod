@@ -280,12 +280,24 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     }
     const prev = current;
     if (prev) await carryStatic(prev.dir, dir);
+    const activateAt = typeof offer === "object" && "activateAt" in offer && offer.activateAt ? Date.parse(offer.activateAt) : 0;
     let next: Backend;
     try {
       next = await start(id, dir);
     } catch (e) {
       if (offer !== "baked") markBad(id);
       throw e;
+    }
+    // Synchronized switch: started and healthy now, but traffic moves only at the signed time.
+    // A server that boots after that time (or has no previous server) switches at once.
+    if (prev && activateAt > Date.now()) {
+      log("info", "release ready; waiting for its activation time", { release: id, activateAt: new Date(activateAt).toISOString() });
+      await sleep(activateAt - Date.now());
+      if (stopped || next.dead) {
+        void stop(next);
+        if (!stopped) markBad(id);
+        throw new Error(`release ${id} exited while waiting to activate`);
+      }
     }
     current = next;
     proxy.setTarget(next.port);

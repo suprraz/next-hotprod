@@ -90,10 +90,19 @@ HOTSWAP_SOURCE=github:me/myapp HOTSWAP_APP=myapp HOTSWAP_PUBLIC_KEYS=... HOTSWAP
 The app keeps `/_next/static` files of the previous release, and should set a per-release
 `deploymentId` (`NEXT_DEPLOYMENT_ID`) so browsers on an old page reload instead of mixing versions.
 
+## Several servers
+
+Each server polls and swaps on its own, so for a few seconds some run the new release and some the
+old, as in any rolling deploy. Changes must work with old and new code side by side.
+
+Optional synchronized switch: `pack --activate-in 120` signs an activation time into the release.
+Every server downloads it, starts it and health-checks it as soon as it sees it, but moves traffic
+only at that time, so the fleet switches within clock skew. A server that sees it late switches at once.
+
 ## Limits
 
 - Swaps the app code only. A new Node version, OS packages or env vars still need a new image.
 - Native modules in `node_modules` must be built for the server's OS and CPU, so build on the
   same platform (DapT builds arm64 on `ubuntu-24.04-arm`).
 - Two app servers run side by side during a swap and its watch window: budget the memory.
-- One server process per machine; several replicas each poll and swap on their own.
+- A server that rolls back does so alone; the others keep the release (fleet-wide rollback is in LATER.md).

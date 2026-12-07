@@ -27,6 +27,11 @@ export interface Manifest {
   created: string;
   expires: string;
   commit?: string;
+  /**
+   * Optional synchronized switch: servers download and start the release as soon as they see it,
+   * but send traffic to it only at this time, so a fleet switches within clock skew of each other.
+   */
+  activateAt?: string;
 }
 
 export interface Envelope {
@@ -96,6 +101,7 @@ function checkManifest(m: Manifest) {
   if (!Number.isSafeInteger(m.size) || m.size <= 0) throw bad("size");
   if (Number.isNaN(Date.parse(m.created))) throw bad("created");
   if (Number.isNaN(Date.parse(m.expires))) throw bad("expires");
+  if (m.activateAt !== undefined && (typeof m.activateAt !== "string" || Number.isNaN(Date.parse(m.activateAt)))) throw bad("activateAt");
   if (m.commit !== undefined && (typeof m.commit !== "string" || !/^[0-9a-f]{7,64}$/.test(m.commit))) throw bad("commit");
 }
 

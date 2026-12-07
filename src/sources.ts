@@ -18,6 +18,8 @@ export interface Offer {
   id: string;
   /** Set for signed releases; the engine refuses anything below its high-water mark. */
   version?: number;
+  /** Signed time to start sending traffic to it (synchronized switch across servers). */
+  activateAt?: string;
   /** Download, verify and unpack into `<root>/<id>`; returns that folder. Reuses it if present. */
   install(root: string): Promise<string>;
 }
@@ -114,7 +116,7 @@ export interface SignedOptions {
 /** Turn a release.json text into a verified Offer (throws if anything is off). */
 function signedOffer(text: string, opts: SignedOptions, tarball: (id: string) => Promise<Readable>): Offer {
   const m = verifyEnvelope(text, opts);
-  return { id: m.id, version: m.version, install: (root) => installTarball(root, m.id, () => tarball(m.id), m) };
+  return { id: m.id, version: m.version, activateAt: m.activateAt, install: (root) => installTarball(root, m.id, () => tarball(m.id), m) };
 }
 
 /**

@@ -12,6 +12,8 @@ export interface PackOptions {
   version?: number;
   commit?: string;
   expiresDays?: number;
+  /** Synchronized switch: servers send traffic to the release this many seconds after it is signed. */
+  activateInSeconds?: number;
   privateKey: string;
   outDir: string;
   /** Exactly one of: a Next.js project with `output: "standalone"` already built, a ready folder, or a ready tarball. */
@@ -68,6 +70,7 @@ export function pack(o: PackOptions): { manifest: Manifest; tarball: string; env
     created: now.toISOString(),
     expires: new Date(now.getTime() + (o.expiresDays ?? 30) * 86_400_000).toISOString(),
     ...(o.commit ? { commit: o.commit } : {}),
+    ...(o.activateInSeconds ? { activateAt: new Date(now.getTime() + o.activateInSeconds * 1000).toISOString() } : {}),
   };
   const envelope = path.join(o.outDir, "release.json");
   fs.writeFileSync(envelope, JSON.stringify(signManifest(manifest, o.privateKey), null, 2) + "\n");
