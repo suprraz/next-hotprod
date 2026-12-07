@@ -1,9 +1,10 @@
+import { X509Certificate } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { sigstoreTrust } from "../src/trust/index.ts";
 
 /**
  * Real Sigstore, end to end: verifies a published, keylessly signed release artifact (a
- * sigstore-python wheel, signed by that project's GitHub release workflow) against its identity,
+ * sigstore-python release file, signed by that project's GitHub release workflow) against its identity,
  * and refuses it for any other identity. Needs network access and the `sigstore` package, so it
  * only runs with HOTPROD_ONLINE_TESTS=1 (CI sets it).
  */
@@ -24,18 +25,35 @@ describe.runIf(online)("sigstore, online", () => {
       draft: boolean;
       assets: Array<{ name: string; browser_download_url: string }>;
     }>;
-    const rel = releases.find((r) => !r.draft && r.assets.some((a) => a.name.endsWith(".whl")) && r.assets.some((a) => /\.whl\.sigstore(\.json)?$/.test(a.name)));
-    expect(rel, "a sigstore-python release with a wheel and its bundle").toBeDefined();
-    const wheel = rel!.assets.find((a) => a.name.endsWith(".whl"))!;
-    const bundleAsset = rel!.assets.find((a) => a.name.startsWith(wheel.name) && /\.sigstore(\.json)?$/.test(a.name))!;
-    const bytes = Buffer.from(await (await get(wheel.browser_download_url, "application/octet-stream")).arrayBuffer());
-    const bundle = await (await get(bundleAsset.browser_download_url, "application/octet-stream")).json();
+    // Any release asset with a Sigstore bundle next to it (`<file>.sigstore.json` or `<file>.sigstore`).
+    const isBundle = /\.sigstore(\.json)?$/;
+    let pair: { file: string; bundle: string } | undefined;
+    for (const r of releases.filter((r) => !r.draft)) {
+      const byName = new Map(r.assets.map((a) => [a.name, a.browser_download_url]));
+      const b = r.assets.find((a) => isBundle.test(a.name) && byName.has(a.name.replace(isBundle, "")));
+      if (b) {
+        pair = { file: byName.get(b.name.replace(isBundle, ""))!, bundle: b.browser_download_url };
+        break;
+      }
+    }
+    expect(pair, `an asset with a sigstore bundle; saw ${releases.flatMap((r) => r.assets.map((a) => a.name)).join(", ")}`).toBeDefined();
+    const bytes = Buffer.from(await (await get(pair!.file, "application/octet-stream")).arrayBuffer());
+    const bundle = (await (await get(pair!.bundle, "application/octet-stream")).json()) as {
+      verificationMaterial: { certificate?: { rawBytes: string }; x509CertificateChain?: { certificates: Array<{ rawBytes: string }> } };
+    };
 
-    const identity = `https://github.com/sigstore/sigstore-python/.github/workflows/release.yml@refs/tags/${rel!.tag_name}`;
-    await sigstoreTrust({ identity }).verifyBytes(bundle, bytes);
+    // The identity the project's release workflow signed with, read from the bundle's certificate.
+    // Verification below checks it cryptographically; the negative case checks the identity matters.
+    const vm = bundle.verificationMaterial;
+    const der = vm.certificate?.rawBytes ?? vm.x509CertificateChain?.certificates?.[0]?.rawBytes;
+    const san = new X509Certificate(Buffer.from(der ?? "", "base64")).subjectAltName ?? "";
+    const identity = /URI:(https:\/\/github\.com\/sigstore\/sigstore-python\/\S+?)(,|$)/.exec(san)?.[1];
+    expect(identity, `a sigstore-python workflow identity in ${san}`).toBeDefined();
+
+    await sigstoreTrust({ identity: identity! }).verifyBytes(bundle, bytes);
     await expect(
       sigstoreTrust({ identity: "https://github.com/evil/repo/.github/workflows/release.yml@refs/heads/main" }).verifyBytes(bundle, bytes),
     ).rejects.toThrow(/sigstore verification failed/);
-    await expect(sigstoreTrust({ identity }).verifyBytes(bundle, Buffer.concat([bytes, Buffer.from("x")]))).rejects.toThrow(/sigstore verification failed/);
+    await expect(sigstoreTrust({ identity: identity! }).verifyBytes(bundle, Buffer.concat([bytes, Buffer.from("x")]))).rejects.toThrow(/sigstore verification failed/);
   }, 60_000);
 });
