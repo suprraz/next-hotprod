@@ -85,10 +85,18 @@ HOTSWAP_SOURCE=github:me/myapp HOTSWAP_APP=myapp HOTSWAP_PUBLIC_KEYS=... HOTSWAP
 | `HOTSWAP_ROOT` | `~/.next-hotswap/<app>` | unpacked releases and `state.json`; keep it on a persistent disk |
 | `HOTSWAP_HEALTH_PATH` | `/` | answers < 400 when the app is up |
 | `HOTSWAP_POLL_MS` / `HOTSWAP_WATCH_MS` / `HOTSWAP_DRAIN_MS` | 30 s / 60 s / 5 min | |
+| `HOTSWAP_SKEW_MS` | 5 min | old pages keep reaching the old server this long; 0 = off |
 | `HOTSWAP_MIN_VERSION` | 0 | refuse anything older, even with no `state.json` |
 
-The app keeps `/_next/static` files of the previous release, and should set a per-release
-`deploymentId` (`NEXT_DEPLOYMENT_ID`) so browsers on an old page reload instead of mixing versions.
+## Old pages after a swap (skew protection)
+
+Nothing reloads while someone is on a page. Build each release with its own Next.js
+`deploymentId` (`NEXT_DEPLOYMENT_ID=<id> next build`): Next.js sends it as `x-deployment-id` on
+client navigations and server actions, and the proxy routes those from the previous release to the
+still-running old server for `HOTSWAP_SKEW_MS` (default 5 min). A form opened before a deploy and
+submitted after it reaches the code that rendered it. After the window, the next link click is a
+full page load onto the new release. The previous release's `/_next/static` files are kept too.
+The cost: two app servers in memory for that window.
 
 ## Several servers
 

@@ -97,6 +97,7 @@ async function main(argv: string[]) {
         pollMs: num(env.HOTSWAP_POLL_MS, undefined),
         drainMs: num(env.HOTSWAP_DRAIN_MS, undefined),
         watchMs: num(env.HOTSWAP_WATCH_MS, undefined),
+        skewMs: num(env.HOTSWAP_SKEW_MS, undefined),
         healthPath: env.HOTSWAP_HEALTH_PATH,
         minVersion: num(env.HOTSWAP_MIN_VERSION, undefined),
       });

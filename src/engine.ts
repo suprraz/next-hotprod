@@ -42,6 +42,11 @@ export interface EngineOptions {
   watchMs?: number;
   /** Path that answers < 400 when the app is up. */
   healthPath?: string;
+  /**
+   * After a swap, how long the old server keeps answering requests from pages it rendered
+   * (skew protection), on top of finishing in-flight requests. 0 turns it off.
+   */
+  skewMs?: number;
   /** Refuse signed releases below this version even with no saved state (e.g. the image's own). */
   minVersion?: number;
   /** Extra environment for the app process. */
@@ -60,6 +65,8 @@ export interface Engine {
 
 interface Backend {
   id: string;
+  /** The Next.js deploymentId the build was made with, if any. */
+  deploymentId?: string;
   dir: string;
   port: number;
   child: ChildProcess;
@@ -78,6 +85,16 @@ interface State {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** `next build` writes its config, deploymentId included, into the standalone server.js. */
+function readDeploymentId(dir: string): string | undefined {
+  try {
+    const m = /"deploymentId":"([^"\\]{1,128})"/.exec(fs.readFileSync(path.join(dir, "server.js"), "utf8"));
+    return m?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
 function portFree(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const s = net.createServer();
@@ -95,6 +112,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   const drainMs = o.drainMs ?? 300_000;
   const readyMs = o.readyMs ?? 90_000;
   const watchMs = o.watchMs ?? 60_000;
+  const skewMs = o.skewMs ?? 300_000;
   const healthPath = o.healthPath ?? "/";
   const stateFile = path.join(o.releaseRoot, "state.json");
 
@@ -158,6 +176,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     });
     const b: Backend = {
       id,
+      deploymentId: readDeploymentId(dir),
       dir,
       port,
       child,
@@ -301,12 +320,16 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     }
     current = next;
     proxy.setTarget(next.port);
+    // Pages rendered by the previous release keep talking to it (see skewMs).
+    const pinned = skewMs > 0 && prev?.deploymentId && prev.deploymentId !== next.deploymentId ? prev.deploymentId : undefined;
+    if (pinned) proxy.pin(pinned, prev!.port);
     log("info", "release live", { release: id, previous: prev?.id, ms: Date.now() - t0 });
 
     if (!(await watch(next))) {
       log("error", "new release failed after going live; rolling back", { release: id, previous: prev?.id });
       if (offer !== "baked") markBad(id);
       void stop(next);
+      if (pinned) proxy.pin(pinned, null);
       if (prev && !prev.dead && !stopped) {
         current = prev;
         proxy.setTarget(prev.port);
@@ -324,6 +347,8 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     }
     if (prev) {
       void (async () => {
+        if (pinned) await sleep(skewMs - watchMs);
+        if (pinned) proxy.pin(pinned, null);
         const drained = await proxy.drained(prev.port, drainMs);
         if (!drained) log("warn", "old release still busy at drain timeout; stopping it", { release: prev.id });
         await stop(prev);

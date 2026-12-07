@@ -26,7 +26,7 @@ function channel() {
   };
 }
 
-async function boot(ch: ReturnType<typeof channel>, root = tmpdir()) {
+async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0) {
   const baked = tmpdir();
   fakeApp(baked, "baked");
   const port = freePort();
@@ -42,6 +42,7 @@ async function boot(ch: ReturnType<typeof channel>, root = tmpdir()) {
     watchMs: 1_500,
     drainMs: 1_000,
     readyMs: 5_000,
+    skewMs,
     log: (_l, msg, extra) => logs.push(`${msg} ${JSON.stringify(extra ?? {})}`),
   });
   engines.push(engine);
@@ -143,6 +144,19 @@ describe("engine", () => {
     expect((await get(b.port)).body).toBe("r2");
     expect(Date.now() - t0).toBeGreaterThanOrEqual(1_900);
     await Promise.all(checks);
+  });
+
+  it("skew protection: requests from old pages reach the old server until the window ends", async () => {
+    const ch = channel();
+    ch.publish("r1", 1);
+    const { engine, port } = await boot(ch, tmpdir(), 2_500);
+    ch.publish("r2", 2);
+    await engine.check();
+    expect((await get(port)).body).toBe("r2");
+    expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r1");
+    expect((await get(port, "/", { "x-deployment-id": "r2" })).body).toBe("r2");
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r2");
   });
 
   it("after a restart, runs the last good release if the newest one is bad", async () => {

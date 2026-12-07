@@ -36,6 +36,12 @@ export interface Proxy {
   drained(port: number, timeoutMs: number): Promise<boolean>;
   /** Close the pooled keep-alive sockets to a backend that has been stopped. */
   retire(port: number): void;
+  /**
+   * Skew protection: requests from pages built by `deploymentId` (Next.js sends it as the
+   * x-deployment-id header on client navigations and server actions) go to `port` instead of the
+   * current backend, so an old page talks to the code that rendered it. `null` removes it.
+   */
+  pin(deploymentId: string, port: number | null): void;
 }
 
 export function createProxy(host = "127.0.0.1"): Proxy {
@@ -43,6 +49,7 @@ export function createProxy(host = "127.0.0.1"): Proxy {
   const open = new Map<number, number>();
   const waiters = new Map<number, Array<() => void>>();
   const agents = new Map<number, http.Agent>();
+  const pins = new Map<string, number>();
 
   const agentFor = (port: number) => {
     let a = agents.get(port);
@@ -63,7 +70,8 @@ export function createProxy(host = "127.0.0.1"): Proxy {
   };
 
   const server = http.createServer((req, res) => {
-    const port = current;
+    const dep = req.headers["x-deployment-id"];
+    const port = (typeof dep === "string" && pins.get(dep)) || current;
     if (port === null) {
       res.writeHead(503, { "content-type": "text/plain", "retry-after": "2" }).end("starting");
       return;
@@ -127,7 +135,12 @@ export function createProxy(host = "127.0.0.1"): Proxy {
         waiters.set(port, list);
       });
     },
+    pin(deploymentId, port) {
+      if (port === null) pins.delete(deploymentId);
+      else pins.set(deploymentId, port);
+    },
     retire(port) {
+      for (const [d, p] of pins) if (p === port) pins.delete(d);
       agents.get(port)?.destroy();
       agents.delete(port);
       open.delete(port);

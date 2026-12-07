@@ -12,7 +12,8 @@ export function fakeApp(dir: string, name: string, mode: Mode = "ok") {
   fs.writeFileSync(path.join(dir, ".next/static", `${name}.js`), name);
   fs.writeFileSync(
     path.join(dir, "server.js"),
-    `const http = require("node:http");
+    `// Next.js inlines its config here: {"deploymentId":"${name}"}
+const http = require("node:http");
 const mode = ${JSON.stringify(mode)}, name = ${JSON.stringify(name)};
 const born = Date.now();
 http.createServer((req, res) => {
@@ -33,10 +34,10 @@ export function tgz(dir: string, out: string) {
   if (r.status !== 0) throw new Error("tar failed");
 }
 
-export function get(port: number, p = "/"): Promise<{ status: number; body: string }> {
+export function get(port: number, p = "/", headers: Record<string, string> = {}): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     http
-      .get({ host: "127.0.0.1", port, path: p }, (res) => {
+      .get({ host: "127.0.0.1", port, path: p, headers }, (res) => {
         let body = "";
         res.on("data", (c) => (body += c));
         res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
