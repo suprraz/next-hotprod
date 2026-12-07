@@ -26,9 +26,9 @@ function channel() {
   };
 }
 
-async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0) {
+async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0, bakedMode: Mode = "ok") {
   const baked = tmpdir();
-  fakeApp(baked, "baked");
+  fakeApp(baked, "baked", bakedMode);
   const port = freePort();
   const logs: string[] = [];
   const engine = await startEngine({
@@ -44,6 +44,7 @@ async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0)
     readyMs: 5_000,
     skewMs,
     log: (_l, msg, extra) => logs.push(`${msg} ${JSON.stringify(extra ?? {})}`),
+    onFatal: () => logs.push("FATAL"),
   });
   engines.push(engine);
   return { engine, port, logs, root };
@@ -157,6 +158,37 @@ describe("engine", () => {
     expect((await get(port, "/", { "x-deployment-id": "r2" })).body).toBe("r2");
     await new Promise((r) => setTimeout(r, 1_500));
     expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r2");
+  });
+
+  it("a release signed --no-skew cuts old pages off the previous release at once", async () => {
+    const ch = channel();
+    ch.publish("r1", 1);
+    const { engine, port } = await boot(ch, tmpdir(), 5_000);
+    const src = tmpdir();
+    fakeApp(src, "r2");
+    pack({ app: "demo", id: "r2", version: 2, privateKey: k.privateKey, outDir: ch.dir, dir: src, noSkew: true });
+    await engine.check();
+    expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r2");
+  });
+
+  it("shutting down during the watch window does not mark the release bad", async () => {
+    const ch = channel();
+    ch.publish("r1", 1);
+    const root = tmpdir();
+    const { engine } = await boot(ch, root);
+    ch.publish("r2", 2);
+    const swap = engine.check();
+    await new Promise((r) => setTimeout(r, 700));
+    expect(engine.current()).toBe("r2");
+    await engine.stop();
+    engines.splice(engines.indexOf(engine), 1);
+    await swap;
+    const state = JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8"));
+    expect(state.bad).not.toContain("r2");
+  });
+
+  it("gives up instead of looping when the baked code itself keeps crashing", async () => {
+    await expect(boot(channel(), tmpdir(), 0, "crash-soon")).rejects.toThrow(/baked code/);
   });
 
   it("after a restart, runs the last good release if the newest one is bad", async () => {

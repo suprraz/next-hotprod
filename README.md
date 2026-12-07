@@ -96,7 +96,9 @@ client navigations and server actions, and the proxy routes those from the previ
 still-running old server for `HOTSWAP_SKEW_MS` (default 5 min). A form opened before a deploy and
 submitted after it reaches the code that rendered it. After the window, the next link click is a
 full page load onto the new release. The previous release's `/_next/static` files are kept too.
-The cost: two app servers in memory for that window.
+The costs: two app servers in memory for that window, and anyone who sends the old
+`x-deployment-id` can still reach the old code during it. For a security fix, sign the
+release with `pack --no-skew` and the old server only finishes in-flight requests.
 
 ## Several servers
 

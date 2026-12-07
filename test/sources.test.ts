@@ -47,8 +47,16 @@ describe("urlSource (local folder)", () => {
     await expect(urlSource(dir, { app: "demo", publicKeys: [generateKeyPair().publicKey] }).poll()).rejects.toThrow(/trusted key/);
   });
 
-  it("returns null when there is no release", async () => {
-    expect(await urlSource(tmpdir(), { app: "demo", publicKeys: [k.publicKey] }).poll()).toBeNull();
+  it("answers 'unchanged', never 'go back to the baked code', when the release disappears", async () => {
+    const dir = release("r1", 1);
+    const s = urlSource(dir, { app: "demo", publicKeys: [k.publicKey] });
+    expect(await s.poll()).toMatchObject({ id: "r1" });
+    const saved = fs.readFileSync(path.join(dir, "release.json"));
+    fs.rmSync(path.join(dir, "release.json"));
+    expect(await s.poll()).toBeUndefined();
+    // When it comes back it is offered again.
+    fs.writeFileSync(path.join(dir, "release.json"), saved);
+    expect(await s.poll()).toMatchObject({ id: "r1" });
   });
 });
 

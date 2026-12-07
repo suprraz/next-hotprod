@@ -20,12 +20,18 @@ export interface Offer {
   version?: number;
   /** Signed time to start sending traffic to it (synchronized switch across servers). */
   activateAt?: string;
+  /** false: don't route old pages to the previous release (security fixes). */
+  skew?: boolean;
   /** Download, verify and unpack into `<root>/<id>`; returns that folder. Reuses it if present. */
   install(root: string): Promise<string>;
 }
 
 export interface Source {
-  /** Newest release; `undefined` if nothing changed since the last call, `null` if there is none. */
+  /**
+   * Newest release; `undefined` if nothing changed since the last call. `null` means "run the baked
+   * code" and is only for unsigned pointers: a signed source that finds nothing answers `undefined`,
+   * so whoever controls the download location can't send servers back to older code.
+   */
   poll(): Promise<Offer | null | undefined>;
   /** Forget caches so the next poll offers the newest release again (after a failed attempt). */
   reset?(): void;
@@ -116,7 +122,7 @@ export interface SignedOptions {
 /** Turn a release.json text into a verified Offer (throws if anything is off). */
 function signedOffer(text: string, opts: SignedOptions, tarball: (id: string) => Promise<Readable>): Offer {
   const m = verifyEnvelope(text, opts);
-  return { id: m.id, version: m.version, activateAt: m.activateAt, install: (root) => installTarball(root, m.id, () => tarball(m.id), m) };
+  return { id: m.id, version: m.version, activateAt: m.activateAt, skew: m.skew, install: (root) => installTarball(root, m.id, () => tarball(m.id), m) };
 }
 
 /**
@@ -129,6 +135,12 @@ export function urlSource(base: string, opts: SignedOptions & { token?: string; 
   const f = opts.fetcher ?? httpFetcher(opts.token);
   const etag: { value?: string } = {};
   let lastText: string | undefined;
+  // Nothing published (or it vanished): keep what runs, and offer it again if it comes back.
+  const missing = () => {
+    etag.value = undefined;
+    lastText = undefined;
+    return undefined;
+  };
   const join = (name: string) => (base.endsWith("/") ? base + name : `${base}/${name}`);
   return {
     async poll() {
@@ -137,13 +149,13 @@ export function urlSource(base: string, opts: SignedOptions & { token?: string; 
         try {
           text = await fs.promises.readFile(path.join(dir, "release.json"), "utf8");
         } catch {
-          return null;
+          return missing();
         }
       } else {
         try {
           text = await f.text(join("release.json"), etag);
         } catch (e) {
-          if ((e as { status?: number }).status === 404) return null;
+          if ((e as { status?: number }).status === 404) return missing();
           throw e;
         }
       }
@@ -196,7 +208,11 @@ export function githubSource(
       const rel = (JSON.parse(list) as GhRelease[]).find(
         (r) => !r.draft && r.tag_name.startsWith(prefix) && r.assets.some((a) => a.name === "release.json"),
       );
-      if (!rel) return null;
+      if (!rel) {
+        // Also forget lastText, so the same release is offered again if it comes back.
+        lastText = undefined;
+        return undefined;
+      }
       const asset = (name: string) => rel.assets.find((a) => a.name === name);
       let text: string | undefined;
       try {

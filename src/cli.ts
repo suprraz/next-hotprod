@@ -12,10 +12,11 @@ const USAGE = `next-hotswap: signed, pull-based code swaps for self-hosted Next.
       Print a new ed25519 key pair. The signing key goes in CI secrets, the public key on the server.
 
   next-hotswap pack --app <name> --id <id> (--next <project> | --dir <folder> | --tarball <file>)
-                    [--version <n>] [--commit <sha>] [--expires-days 30] [--activate-in <seconds>] [--out release]
+                    [--version <n>] [--commit <sha>] [--expires-days 30] [--activate-in <seconds>] [--no-skew] [--out release]
       Write <out>/<id>.tgz and the signed <out>/release.json. Signing key: HOTSWAP_SIGNING_KEY.
       --activate-in: every server starts the release when it sees it, but switches traffic to it
       only this many seconds after signing, so a fleet switches together.
+      --no-skew: old pages don't keep reaching the previous release (use for security fixes).
 
   next-hotswap verify <release.json> --app <name> [--tarball <file>]
       Check a release against HOTSWAP_PUBLIC_KEYS.
@@ -46,6 +47,7 @@ async function main(argv: string[]) {
           commit: { type: "string" },
           "expires-days": { type: "string" },
           "activate-in": { type: "string" },
+          "no-skew": { type: "boolean" },
           next: { type: "string" },
           dir: { type: "string" },
           tarball: { type: "string" },
@@ -62,6 +64,7 @@ async function main(argv: string[]) {
         commit: v.commit,
         expiresDays: num(v["expires-days"], 30),
         activateInSeconds: num(v["activate-in"], undefined),
+        noSkew: v["no-skew"],
         privateKey,
         outDir: v.out!,
         nextProject: v.next,

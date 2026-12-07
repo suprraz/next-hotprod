@@ -32,6 +32,8 @@ export interface Manifest {
    * but send traffic to it only at this time, so a fleet switches within clock skew of each other.
    */
   activateAt?: string;
+  /** false: old pages must not reach the previous release after the swap (use for security fixes). */
+  skew?: boolean;
 }
 
 export interface Envelope {
@@ -102,6 +104,7 @@ function checkManifest(m: Manifest) {
   if (Number.isNaN(Date.parse(m.created))) throw bad("created");
   if (Number.isNaN(Date.parse(m.expires))) throw bad("expires");
   if (m.activateAt !== undefined && (typeof m.activateAt !== "string" || Number.isNaN(Date.parse(m.activateAt)))) throw bad("activateAt");
+  if (m.skew !== undefined && typeof m.skew !== "boolean") throw bad("skew");
   if (m.commit !== undefined && (typeof m.commit !== "string" || !/^[0-9a-f]{7,64}$/.test(m.commit))) throw bad("commit");
 }
 

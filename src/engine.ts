@@ -52,6 +52,8 @@ export interface EngineOptions {
   /** Extra environment for the app process. */
   childEnv?: (id: string) => Record<string, string>;
   log?: Logger;
+  /** Called when no server can run at all; default exits the process so it gets replaced. */
+  onFatal?: (err: unknown) => void;
 }
 
 export interface Engine {
@@ -67,6 +69,8 @@ interface Backend {
   id: string;
   /** The Next.js deploymentId the build was made with, if any. */
   deploymentId?: string;
+  /** Signed version, if the release came from a signed source. */
+  version?: number;
   dir: string;
   port: number;
   child: ChildProcess;
@@ -113,6 +117,8 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   const readyMs = o.readyMs ?? 90_000;
   const watchMs = o.watchMs ?? 60_000;
   const skewMs = o.skewMs ?? 300_000;
+  const onFatal = o.onFatal ?? (() => process.exit(1));
+  let booted = false;
   const healthPath = o.healthPath ?? "/";
   const stateFile = path.join(o.releaseRoot, "state.json");
 
@@ -219,21 +225,26 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     log("error", "server exited", { release: b.id, code, signal });
     proxy.setTarget(null);
     current = null;
-    setTimeout(() => {
-      void (async () => {
+    // Serialized with polls and swaps, so a swap can't race the restart for `current`.
+    busy = busy
+      .then(() => sleep(1_000))
+      .then(async () => {
+        if (current || stopped) return; // a swap already put something live
+        let next: Backend;
         try {
-          current = await start(b.id, b.dir);
+          next = await start(b.id, b.dir);
         } catch (e) {
           log("error", "restart failed, falling back to baked code", { release: b.id, err: String(e) });
-          if (b.id !== o.bakedId) markBad(b.id);
-          current = await start(o.bakedId, o.bakedDir);
+          if (b.id !== o.bakedId && b.version !== undefined) markBad(b.id);
+          next = await start(o.bakedId, o.bakedDir);
         }
-        proxy.setTarget(current.port);
-      })().catch((e) => {
+        current = next;
+        proxy.setTarget(next.port);
+      })
+      .catch((e) => {
         log("error", "no server could start", { err: String(e) });
-        process.exitCode = 1;
+        onFatal(e);
       });
-    }, 1_000);
   }
 
   async function carryStatic(from: string, to: string) {
@@ -269,12 +280,21 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   async function swapTo(offer: Offer | "baked" | { installed: string }) {
     const id = offer === "baked" ? o.bakedId : "installed" in offer ? offer.installed : offer.id;
     if (current?.id === id) return;
+    // Only signed releases are remembered as bad: an unsigned pointer (code.sh) that is set to the
+    // same id again is a deliberate retry. The last good release is always signed.
+    const signed = (typeof offer === "object" && "version" in offer && offer.version !== undefined) || (typeof offer === "object" && "installed" in offer);
+    const fail = () => {
+      if (signed) markBad(id);
+    };
     const t0 = Date.now();
     let dir = o.bakedDir;
     if (typeof offer === "object" && "installed" in offer) {
       dir = path.join(o.releaseRoot, offer.installed);
     } else if (offer !== "baked") {
-      if (state.bad.includes(id)) return;
+      if (signed && state.bad.includes(id)) {
+        log("warn", "skipping release marked bad", { release: id });
+        return;
+      }
       if (offer.version !== undefined) {
         if (offer.version < state.highest) {
           log("warn", "refusing release older than one already accepted", { release: id, version: offer.version, highest: state.highest });
@@ -288,7 +308,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
         // A failed download is retried on the next polls; three strikes and it is marked bad.
         const n = (attempts.get(id) ?? 0) + 1;
         attempts.set(id, n);
-        if (n >= 3) markBad(id);
+        if (n >= 3) fail();
         else o.source?.reset?.();
         throw e;
       }
@@ -304,9 +324,10 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     try {
       next = await start(id, dir);
     } catch (e) {
-      if (offer !== "baked") markBad(id);
+      fail();
       throw e;
     }
+    next.version = typeof offer === "object" && "version" in offer ? offer.version : undefined;
     // Synchronized switch: started and healthy now, but traffic moves only at the signed time.
     // A server that boots after that time (or has no previous server) switches at once.
     if (prev && activateAt > Date.now()) {
@@ -314,20 +335,24 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
       await sleep(activateAt - Date.now());
       if (stopped || next.dead) {
         void stop(next);
-        if (!stopped) markBad(id);
+        if (!stopped) fail();
         throw new Error(`release ${id} exited while waiting to activate`);
       }
     }
     current = next;
     proxy.setTarget(next.port);
     // Pages rendered by the previous release keep talking to it (see skewMs).
-    const pinned = skewMs > 0 && prev?.deploymentId && prev.deploymentId !== next.deploymentId ? prev.deploymentId : undefined;
+    const skewOff = typeof offer === "object" && "skew" in offer && offer.skew === false;
+    const pinned = skewMs > 0 && !skewOff && prev?.deploymentId && prev.deploymentId !== next.deploymentId ? prev.deploymentId : undefined;
     if (pinned) proxy.pin(pinned, prev!.port);
     log("info", "release live", { release: id, previous: prev?.id, ms: Date.now() - t0 });
 
-    if (!(await watch(next))) {
+    const ok = await watch(next);
+    // Shutting down during the watch says nothing about the release.
+    if (stopped) return;
+    if (!ok) {
       log("error", "new release failed after going live; rolling back", { release: id, previous: prev?.id });
-      if (offer !== "baked") markBad(id);
+      fail();
       void stop(next);
       if (pinned) proxy.pin(pinned, null);
       if (prev && !prev.dead && !stopped) {
@@ -338,6 +363,8 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
       }
       current = null;
       proxy.setTarget(null);
+      // The floor itself is failing: nothing better to fall back to.
+      if (offer === "baked") throw new Error(`baked code (${id}) failed after going live`);
       await swapTo("baked");
       return;
     }
@@ -352,7 +379,8 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
         const drained = await proxy.drained(prev.port, drainMs);
         if (!drained) log("warn", "old release still busy at drain timeout; stopping it", { release: prev.id });
         await stop(prev);
-        await prune(o.releaseRoot, [...[...live].map((b) => b.id), state.good ?? ""]);
+        // Through `busy`, so it never deletes a release that a swap has just unpacked.
+        busy = busy.then(() => prune(o.releaseRoot, [...[...live].map((b) => b.id), state.good ?? ""])).catch(() => {});
       })();
     }
   }
@@ -363,11 +391,20 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
       if (stopped || !o.source) return;
       try {
         const offer = await o.source.poll();
-        // `undefined`: unchanged. `null`: no release, so run the baked code.
+        // `undefined`: unchanged. `null` (unsigned pointer removed): run the baked code.
         if (offer === undefined) return;
         await swapTo(offer ?? "baked");
       } catch (e) {
         log("error", "release check failed; still serving the previous one", { release: current?.id, err: String(e) });
+      }
+      if (booted && !current && !stopped) {
+        // Every fallback failed. Try the floor once more, else let the process be replaced.
+        try {
+          await swapTo("baked");
+        } catch (e) {
+          log("error", "no server could start", { err: String(e) });
+          onFatal(e);
+        }
       }
     });
     return busy;
@@ -392,6 +429,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     }
   }
 
+  booted = true;
   const loop = () => {
     timer = setTimeout(() => void check().then(() => !stopped && loop()), pollMs);
   };
