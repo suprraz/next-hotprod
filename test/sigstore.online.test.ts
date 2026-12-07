@@ -23,6 +23,16 @@ interface Bundle {
   verificationMaterial: { certificate?: { rawBytes: string }; x509CertificateChain?: { certificates: Array<{ rawBytes: string }> } };
 }
 
+function certSan(bundle: Bundle): string {
+  const vm = bundle.verificationMaterial;
+  const der = vm.certificate?.rawBytes ?? vm.x509CertificateChain?.certificates?.[0]?.rawBytes;
+  return der ? (new X509Certificate(Buffer.from(der, "base64")).subjectAltName ?? "") : "";
+}
+
+function githubIdentity(bundle: Bundle): string | undefined {
+  return /URI:(https:\/\/github\.com\/\S+?)(,|$)/.exec(certSan(bundle))?.[1];
+}
+
 describe.runIf(online)("sigstore, online", () => {
   it("verifies a real keyless signature and refuses the wrong identity", async () => {
     // The first release asset with a Sigstore message-signature bundle next to it
@@ -43,6 +53,11 @@ describe.runIf(online)("sigstore, online", () => {
           if (!file || file.size > 200 * 1024 ** 2) continue;
           const bundle = (await (await get(b.browser_download_url, "application/octet-stream")).json()) as Bundle;
           if (!bundle.messageSignature) continue;
+          // Signed by a GitHub Actions workflow (some projects sign with a cloud service account).
+          if (!githubIdentity(bundle)) {
+            seen.push(`(not a GitHub workflow identity: ${certSan(bundle)})`);
+            continue;
+          }
           pair = { repo, file: file.browser_download_url, bundle };
           break search;
         }
@@ -54,11 +69,8 @@ describe.runIf(online)("sigstore, online", () => {
 
     // The identity the project's release workflow signed with, read from the bundle's certificate.
     // Verification below checks it cryptographically; the negative case checks the identity matters.
-    const vm = bundle.verificationMaterial;
-    const der = vm.certificate?.rawBytes ?? vm.x509CertificateChain?.certificates?.[0]?.rawBytes;
-    const san = new X509Certificate(Buffer.from(der ?? "", "base64")).subjectAltName ?? "";
-    const identity = /URI:(https:\/\/github\.com\/\S+?)(,|$)/.exec(san)?.[1];
-    expect(identity?.startsWith(`https://github.com/${repo}/`), `a ${repo} workflow identity in ${san}`).toBe(true);
+    const identity = githubIdentity(bundle);
+    expect(identity?.startsWith(`https://github.com/${repo}/`), `a ${repo} workflow identity in ${certSan(bundle)}`).toBe(true);
 
     await sigstoreTrust({ identity: identity! }).verifyBytes(bundle, bytes);
     await expect(
