@@ -1,58 +1,59 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
-import net from "node:net";
 import path from "node:path";
 import { createProxy, type Proxy } from "./proxy.ts";
-import { ID } from "./manifest.ts";
-import { prune, type Offer, type Source } from "./sources.ts";
+import { portPool, startServer, type AppServer } from "./server.ts";
+import { prune, type Offer, type Source } from "./sources/index.ts";
+import { loadState } from "./state.ts";
 
 /**
- * The swap engine. Runs the Next.js standalone server behind a small proxy and swaps in new code
- * without dropping a request:
+ * The swap engine: runs a Next.js standalone server behind a proxy and swaps in new releases
+ * without dropping a request.
  *
- *   poll source -> refuse anything older than the high-water mark or known bad -> download, check
- *   hash, unpack -> start on a fresh port -> wait until healthy -> route new requests to it ->
- *   watch it for a while, keeping the old server warm -> if it dies or turns unhealthy, route back
- *   to the old server and mark the release bad -> otherwise let the old one finish its in-flight
- *   requests and stop it.
+ *   1. admit    refuse releases known bad, or older than the high-water mark
+ *   2. install  download, check the signed hash, unpack           (sources/install.ts)
+ *   3. start    run it on a free port beside the current server   (server.ts)
+ *   4. wait     optional synchronized switch at the signed activation time
+ *   5. switch   route new requests to it; pages from the old build keep reaching the old server
+ *               for skewMs (proxy.ts)
+ *   6. watch    for watchMs, with the old server still running; if the new one dies or fails
+ *               3 health checks, route back and mark the release bad
+ *   7. commit   remember it as the last good release; drain and stop the old server
  *
- * The code baked into the image (or the folder you started from) is the floor: if nothing else
- * can run, that does.
+ * Every swap, poll and crash restart runs through one queue, so they never race for the live slot.
+ * The baked code (the folder the server booted from) is the floor: if nothing else runs, it does.
  */
 
 export type Logger = (level: "info" | "warn" | "error", msg: string, extra?: Record<string, unknown>) => void;
 
 export interface EngineOptions {
-  /** Public port the proxy listens on. */
+  /** Public port the proxy listens on. App servers use the next 99 ports. */
   port: number;
   host?: string;
-  /** The app the server starts with when there is no release (a Next.js standalone folder). */
+  /** The app to run when there is no release: a Next.js standalone folder. */
   bakedDir: string;
   bakedId: string;
-  /** Where releases are unpacked, and where state.json (high-water mark, bad releases) lives. */
+  /** Unpacked releases and state.json live here. Keep it on a persistent disk. */
   releaseRoot: string;
+  /** Where releases come from; null runs the baked app only. */
   source: Source | null;
+  /** Default 30 s. */
   pollMs?: number;
-  /** How long an old server may keep serving in-flight requests after a swap. */
-  drainMs?: number;
-  /** How long a new server may take to become healthy. */
+  /** How long a new server may take to become healthy. Default 90 s. */
   readyMs?: number;
-  /** After a swap, how long the new server is watched (with the old one kept warm for rollback). */
+  /** How long a new server is watched, with the old one kept for rollback. Default 60 s. */
   watchMs?: number;
-  /** Path that answers < 400 when the app is up. */
-  healthPath?: string;
-  /**
-   * After a swap, how long the old server keeps answering requests from pages it rendered
-   * (skew protection), on top of finishing in-flight requests. 0 turns it off.
-   */
+  /** How long old pages keep reaching the old server after a swap. 0 turns it off. Default 5 min. */
   skewMs?: number;
-  /** Refuse signed releases below this version even with no saved state (e.g. the image's own). */
+  /** How long an old server may take to finish in-flight requests. Default 5 min. */
+  drainMs?: number;
+  /** Path that answers < 400 when the app is up. Default "/". */
+  healthPath?: string;
+  /** Refuse signed releases below this version even with no saved state. */
   minVersion?: number;
   /** Extra environment for the app process. */
   childEnv?: (id: string) => Record<string, string>;
   log?: Logger;
-  /** Called when no server can run at all; default exits the process so it gets replaced. */
+  /** Called when no server can run at all. Default: exit, so the orchestrator replaces the process. */
   onFatal?: (err: unknown) => void;
 }
 
@@ -60,196 +61,112 @@ export interface Engine {
   proxy: Proxy;
   /** Id of the release receiving new requests. */
   current(): string | undefined;
-  /** Poll once now (tests, or a webhook nudge). */
+  /** Poll once now and apply the result (tests, or an external nudge). */
   check(): Promise<void>;
   stop(): Promise<void>;
 }
 
-interface Backend {
-  id: string;
-  /** The Next.js deploymentId the build was made with, if any. */
-  deploymentId?: string;
-  /** Signed version, if the release came from a signed source. */
-  version?: number;
-  dir: string;
-  port: number;
-  child: ChildProcess;
-  exited: Promise<void>;
-  dead: boolean;
-  stopping: boolean;
-  watching: boolean;
-}
+/** What swapTo can switch to. */
+type Candidate =
+  | { kind: "release"; offer: Offer }
+  | { kind: "last-good"; id: string }
+  | { kind: "baked" };
 
-interface State {
-  highest: number;
-  bad: string[];
-  /** Last release that passed its watch window: what to run after a restart if nothing newer works. */
-  good?: string;
-}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** `next build` writes its config, deploymentId included, into the standalone server.js. */
-function readDeploymentId(dir: string): string | undefined {
-  try {
-    const m = /"deploymentId":"([^"\\]{1,128})"/.exec(fs.readFileSync(path.join(dir, "server.js"), "utf8"));
-    return m?.[1];
-  } catch {
-    return undefined;
-  }
-}
-
-function portFree(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const s = net.createServer();
-    s.once("error", () => resolve(false));
-    s.listen(port, "127.0.0.1", () => s.close(() => resolve(true)));
-  });
-}
-
-const defaultLog: Logger = (level, msg, extra = {}) =>
-  console.log(JSON.stringify({ level, src: "hotprod", msg, ...extra }));
+const jsonLog: Logger = (level, msg, extra = {}) => console.log(JSON.stringify({ level, src: "hotprod", msg, ...extra }));
 
 export async function startEngine(o: EngineOptions): Promise<Engine> {
-  const log = o.log ?? defaultLog;
+  const log = o.log ?? jsonLog;
   const pollMs = o.pollMs ?? 30_000;
-  const drainMs = o.drainMs ?? 300_000;
   const readyMs = o.readyMs ?? 90_000;
   const watchMs = o.watchMs ?? 60_000;
   const skewMs = o.skewMs ?? 300_000;
-  const onFatal = o.onFatal ?? (() => process.exit(1));
-  let booted = false;
+  const drainMs = o.drainMs ?? 300_000;
   const healthPath = o.healthPath ?? "/";
-  const stateFile = path.join(o.releaseRoot, "state.json");
+  const onFatal = o.onFatal ?? (() => process.exit(1));
 
+  const state = loadState(o.releaseRoot, o.minVersion);
   const proxy = createProxy();
-  const live = new Set<Backend>();
-  let current: Backend | null = null;
-  let nextPort = o.port + 1;
+  const takePort = portPool(o.port);
+  const live = new Set<AppServer>();
+  /** Servers running signed releases: only those are ever marked bad. */
+  const signed = new WeakSet<AppServer>();
+  /** Servers inside their watch window: the watch, not the crash handler, deals with their exit. */
+  const watching = new WeakSet<AppServer>();
+  const downloadFailures = new Map<string, number>();
+  let current: AppServer | null = null;
   let stopped = false;
-  let busy: Promise<void> = Promise.resolve();
+  let booted = false;
   let timer: NodeJS.Timeout | undefined;
-  const attempts = new Map<string, number>();
 
-  let state: State = { highest: o.minVersion ?? 0, bad: [] };
-  try {
-    const saved = JSON.parse(fs.readFileSync(stateFile, "utf8")) as State;
-    state = {
-      highest: Math.max(state.highest, saved.highest || 0),
-      bad: Array.isArray(saved.bad) ? saved.bad : [],
-      good: typeof saved.good === "string" && ID.test(saved.good) ? saved.good : undefined,
-    };
-  } catch {
-    // First run.
-  }
-  const save = () => {
-    fs.mkdirSync(o.releaseRoot, { recursive: true });
-    fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(state));
-    fs.renameSync(`${stateFile}.tmp`, stateFile);
-  };
-  const markBad = (id: string) => {
-    state.bad = [...state.bad.filter((b) => b !== id), id].slice(-50);
-    save();
-  };
+  // One queue for polls, swaps, crash restarts and pruning.
+  let queue: Promise<void> = Promise.resolve();
+  const enqueue = (job: () => Promise<void>) => (queue = queue.then(job));
 
-  /** Next port in o.port+1..o.port+99 that nothing is listening on (a leftover server would pass the health check). */
-  async function allocPort() {
-    for (let i = 0; i < 99; i++) {
-      const p = nextPort;
-      nextPort = nextPort >= o.port + 99 ? o.port + 1 : nextPort + 1;
-      if (await portFree(p)) return p;
-    }
-    throw new Error("no free port for a new server");
+  function route(to: AppServer | null) {
+    current = to;
+    proxy.setTarget(to?.port ?? null);
   }
 
-  function healthy(port: number): Promise<boolean> {
-    return new Promise((resolve) => {
-      const req = http.get({ host: "127.0.0.1", port, path: healthPath, timeout: 2_000 }, (res) => {
-        res.resume();
-        resolve((res.statusCode ?? 500) < 400);
-      });
-      req.on("error", () => resolve(false));
-      req.on("timeout", () => req.destroy());
-    });
-  }
-
-  async function start(id: string, dir: string): Promise<Backend> {
-    const port = await allocPort();
-    const child = spawn(process.execPath, ["server.js"], {
-      cwd: dir,
-      stdio: "inherit",
-      env: { ...process.env, ...o.childEnv?.(id), PORT: String(port), HOSTNAME: "127.0.0.1", HOTPROD_RELEASE: id },
-    });
-    const b: Backend = {
+  async function launch(id: string, dir: string): Promise<AppServer> {
+    const s = await startServer({
       id,
-      deploymentId: readDeploymentId(dir),
       dir,
-      port,
-      child,
-      dead: false,
-      stopping: false,
-      watching: false,
-      exited: new Promise((resolve) => child.on("exit", () => resolve())),
-    };
-    live.add(b);
-    void b.exited.then(() => {
-      b.dead = true;
-      live.delete(b);
+      port: await takePort(),
+      healthPath,
+      readyMs,
+      env: { ...process.env, ...o.childEnv?.(id), HOTPROD_RELEASE: id },
     });
-    const deadline = Date.now() + readyMs;
-    while (Date.now() < deadline && !b.dead) {
-      if (await healthy(port)) {
-        child.on("exit", (code, signal) => onExit(b, code, signal));
-        return b;
+    live.add(s);
+    void s.exited.then(() => live.delete(s));
+    s.onCrash = (code, signal) => onCrash(s, code, signal);
+    return s;
+  }
+
+  async function retire(s: AppServer) {
+    await s.stop();
+    proxy.retire(s.port);
+  }
+
+  /** The live server died outside a watch window: restart it, else fall back to the baked code. */
+  function onCrash(s: AppServer, code: number | null, signal: string | null) {
+    if (stopped || s !== current || watching.has(s)) return;
+    log("error", "server exited", { release: s.id, code, signal });
+    route(null);
+    void enqueue(async () => {
+      await sleep(1_000);
+      if (current || stopped) return; // a swap already put something live
+      try {
+        route(await launch(s.id, s.dir));
+      } catch (e) {
+        log("error", "restart failed, falling back to baked code", { release: s.id, err: String(e) });
+        if (signed.has(s)) state.markBad(s.id);
+        route(await launch(o.bakedId, o.bakedDir));
       }
-      await sleep(250);
+    }).catch((e) => {
+      log("error", "no server could start", { err: String(e) });
+      onFatal(e);
+    });
+  }
+
+  /** True if `s` stays up and healthy for the whole watch window. */
+  async function watch(s: AppServer): Promise<boolean> {
+    watching.add(s);
+    const until = Date.now() + watchMs;
+    const every = Math.min(2_000, Math.max(50, watchMs / 10));
+    let fails = 0;
+    while (Date.now() < until && !stopped && !s.dead && fails < 3) {
+      fails = (await s.healthy()) ? 0 : fails + 1;
+      // Wake at once if it dies, so traffic goes back to the old server without waiting a tick.
+      await Promise.race([sleep(Math.max(50, Math.min(every, until - Date.now()))), s.exited]);
     }
-    child.kill("SIGKILL");
-    throw new Error(b.dead ? `release ${id} exited during startup` : `release ${id} not healthy after ${readyMs} ms`);
+    watching.delete(s);
+    return !s.dead && fails < 3;
   }
 
-  async function stop(b: Backend) {
-    b.stopping = true;
-    if (!b.dead) {
-      b.child.kill("SIGTERM");
-      const killed = setTimeout(() => b.child.kill("SIGKILL"), 10_000);
-      await b.exited;
-      clearTimeout(killed);
-    }
-    proxy.retire(b.port);
-  }
-
-  /** The live server died outside a watch window: restart it, or fall back to the baked code. */
-  function onExit(b: Backend, code: number | null, signal: string | null) {
-    if (b.stopping || b.watching || stopped || b !== current) return;
-    log("error", "server exited", { release: b.id, code, signal });
-    proxy.setTarget(null);
-    current = null;
-    // Serialized with polls and swaps, so a swap can't race the restart for `current`.
-    busy = busy
-      .then(() => sleep(1_000))
-      .then(async () => {
-        if (current || stopped) return; // a swap already put something live
-        let next: Backend;
-        try {
-          next = await start(b.id, b.dir);
-        } catch (e) {
-          log("error", "restart failed, falling back to baked code", { release: b.id, err: String(e) });
-          if (b.id !== o.bakedId && b.version !== undefined) markBad(b.id);
-          next = await start(o.bakedId, o.bakedDir);
-        }
-        current = next;
-        proxy.setTarget(next.port);
-      })
-      .catch((e) => {
-        log("error", "no server could start", { err: String(e) });
-        onFatal(e);
-      });
-  }
-
+  /** Keep the previous release's hashed /_next/static files, for browsers still on old pages. */
   async function carryStatic(from: string, to: string) {
-    // Keep the previous release's hashed /_next/static files, so a browser still on an old page can
-    // load its lazy chunks until Next.js's deploymentId check reloads it onto the new release.
     try {
       await fs.promises.cp(path.join(from, ".next/static"), path.join(to, ".next/static"), {
         recursive: true,
@@ -261,191 +178,163 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     }
   }
 
-  /** Watch a fresh server; true if it stayed up and healthy for the whole window. */
-  async function watch(b: Backend): Promise<boolean> {
-    b.watching = true;
-    const until = Date.now() + watchMs;
-    const every = Math.min(2_000, Math.max(50, watchMs / 10));
-    let fails = 0;
-    while (Date.now() < until && !stopped && !b.dead) {
-      fails = (await healthy(b.port)) ? 0 : fails + 1;
-      if (fails >= 3) break;
-      // Wake at once if it dies, so traffic goes back to the old server without waiting a tick.
-      await Promise.race([sleep(Math.min(every, Math.max(50, until - Date.now()))), b.exited]);
-    }
-    b.watching = false;
-    return !b.dead && fails < 3;
-  }
-
-  async function swapTo(offer: Offer | "baked" | { installed: string }) {
-    const id = offer === "baked" ? o.bakedId : "installed" in offer ? offer.installed : offer.id;
+  async function swapTo(c: Candidate) {
+    const id = c.kind === "release" ? c.offer.id : c.kind === "last-good" ? c.id : o.bakedId;
     if (current?.id === id) return;
-    // Only signed releases are remembered as bad: an unsigned pointer (code.sh) that is set to the
-    // same id again is a deliberate retry. The last good release is always signed.
-    const signed = (typeof offer === "object" && "version" in offer && offer.version !== undefined) || (typeof offer === "object" && "installed" in offer);
-    const fail = () => {
-      if (signed) markBad(id);
-    };
+    const offer = c.kind === "release" ? c.offer : undefined;
+    // Signed releases are remembered as bad; an unsigned pointer set to the same id again is a retry.
+    const isSigned = offer?.version !== undefined || c.kind === "last-good";
+    const fail = () => isSigned && state.markBad(id);
     const t0 = Date.now();
+
+    // 1. admit
+    if (offer && isSigned) {
+      if (state.isBad(id)) return log("warn", "skipping release marked bad", { release: id });
+      if (offer.version! < state.highest) {
+        log("warn", "refusing release older than one already accepted", { release: id, version: offer.version, highest: state.highest });
+        return state.markBad(id);
+      }
+    }
+
+    // 2. install
     let dir = o.bakedDir;
-    if (typeof offer === "object" && "installed" in offer) {
-      dir = path.join(o.releaseRoot, offer.installed);
-    } else if (offer !== "baked") {
-      if (signed && state.bad.includes(id)) {
-        log("warn", "skipping release marked bad", { release: id });
-        return;
-      }
-      if (offer.version !== undefined) {
-        if (offer.version < state.highest) {
-          log("warn", "refusing release older than one already accepted", { release: id, version: offer.version, highest: state.highest });
-          markBad(id);
-          return;
-        }
-      }
+    if (c.kind === "last-good") dir = path.join(o.releaseRoot, c.id);
+    if (offer) {
       try {
         dir = await offer.install(o.releaseRoot);
       } catch (e) {
-        // A failed download is retried on the next polls; three strikes and it is marked bad.
-        const n = (attempts.get(id) ?? 0) + 1;
-        attempts.set(id, n);
+        // Retried on the next polls; after three failed downloads it is marked bad.
+        const n = (downloadFailures.get(id) ?? 0) + 1;
+        downloadFailures.set(id, n);
         if (n >= 3) fail();
         else o.source?.reset?.();
         throw e;
       }
-      if (offer.version !== undefined && offer.version > state.highest) {
-        state.highest = offer.version;
-        save();
-      }
+      if (offer.version !== undefined) state.accept(offer.version);
     }
+
+    // 3. start beside the current server
     const prev = current;
     if (prev) await carryStatic(prev.dir, dir);
-    const activateAt = typeof offer === "object" && "activateAt" in offer && offer.activateAt ? Date.parse(offer.activateAt) : 0;
-    let next: Backend;
+    let next: AppServer;
     try {
-      next = await start(id, dir);
+      next = await launch(id, dir);
     } catch (e) {
       fail();
       throw e;
     }
-    next.version = typeof offer === "object" && "version" in offer ? offer.version : undefined;
-    // Synchronized switch: started and healthy now, but traffic moves only at the signed time.
-    // A server that boots after that time (or has no previous server) switches at once.
+    if (isSigned) signed.add(next);
+
+    // 4. synchronized switch: ready now, traffic only at the signed time (if there is a server to keep)
+    const activateAt = offer?.activateAt ? Date.parse(offer.activateAt) : 0;
     if (prev && activateAt > Date.now()) {
-      log("info", "release ready; waiting for its activation time", { release: id, activateAt: new Date(activateAt).toISOString() });
+      log("info", "release ready; waiting for its activation time", { release: id, activateAt: offer!.activateAt });
       await sleep(activateAt - Date.now());
       if (stopped || next.dead) {
-        void stop(next);
+        void retire(next);
         if (!stopped) fail();
         throw new Error(`release ${id} exited while waiting to activate`);
       }
     }
-    current = next;
-    proxy.setTarget(next.port);
-    // Pages rendered by the previous release keep talking to it (see skewMs).
-    const skewOff = typeof offer === "object" && "skew" in offer && offer.skew === false;
-    const pinned = skewMs > 0 && !skewOff && prev?.deploymentId && prev.deploymentId !== next.deploymentId ? prev.deploymentId : undefined;
+
+    // 5. switch, keeping old pages on the old server (skew protection)
+    route(next);
+    const pinned =
+      skewMs > 0 && offer?.skew !== false && prev?.deploymentId && prev.deploymentId !== next.deploymentId
+        ? prev.deploymentId
+        : undefined;
     if (pinned) proxy.pin(pinned, prev!.port);
     log("info", "release live", { release: id, previous: prev?.id, ms: Date.now() - t0 });
 
+    // 6. watch
     const ok = await watch(next);
-    // Shutting down during the watch says nothing about the release.
-    if (stopped) return;
+    if (stopped) return; // shutting down says nothing about the release
     if (!ok) {
       log("error", "new release failed after going live; rolling back", { release: id, previous: prev?.id });
       fail();
-      void stop(next);
+      void retire(next);
       if (pinned) proxy.pin(pinned, null);
-      if (prev && !prev.dead && !stopped) {
-        current = prev;
-        proxy.setTarget(prev.port);
-        log("info", "rolled back", { release: prev.id });
-        return;
+      if (prev && !prev.dead) {
+        route(prev);
+        return log("info", "rolled back", { release: prev.id });
       }
-      current = null;
-      proxy.setTarget(null);
-      // The floor itself is failing: nothing better to fall back to.
-      if (offer === "baked") throw new Error(`baked code (${id}) failed after going live`);
-      await swapTo("baked");
-      return;
+      route(null);
+      if (c.kind === "baked") throw new Error(`baked code (${id}) failed after going live`);
+      return swapTo({ kind: "baked" });
     }
-    if (offer !== "baked" && state.good !== id) {
-      state.good = id;
-      save();
-    }
-    if (prev) {
-      void (async () => {
-        if (pinned) await sleep(skewMs - watchMs);
-        if (pinned) proxy.pin(pinned, null);
-        const drained = await proxy.drained(prev.port, drainMs);
-        if (!drained) log("warn", "old release still busy at drain timeout; stopping it", { release: prev.id });
-        await stop(prev);
-        // Through `busy`, so it never deletes a release that a swap has just unpacked.
-        busy = busy.then(() => prune(o.releaseRoot, [...[...live].map((b) => b.id), state.good ?? ""])).catch(() => {});
-      })();
-    }
+
+    // 7. commit
+    if (c.kind !== "baked") state.markGood(id);
+    if (prev) void retireLater(prev, pinned);
   }
 
-  /** One poll, serialized with any other swap. */
+  /** After the skew window and the drain, stop the old server and delete unused releases. */
+  async function retireLater(prev: AppServer, pinned: string | undefined) {
+    if (pinned) {
+      await sleep(skewMs - watchMs);
+      proxy.pin(pinned, null);
+    }
+    if (!(await proxy.drained(prev.port, drainMs))) {
+      log("warn", "old release still busy at drain timeout; stopping it", { release: prev.id });
+    }
+    await retire(prev);
+    void enqueue(() => prune(o.releaseRoot, [...[...live].map((s) => s.id), state.good ?? ""])).catch(() => {});
+  }
+
   function check(): Promise<void> {
-    busy = busy.then(async () => {
+    return enqueue(async () => {
       if (stopped || !o.source) return;
       try {
         const offer = await o.source.poll();
-        // `undefined`: unchanged. `null` (unsigned pointer removed): run the baked code.
-        if (offer === undefined) return;
-        await swapTo(offer ?? "baked");
+        // `undefined`: unchanged. `null`: an unsigned pointer was removed, so run the baked code.
+        if (offer !== undefined) await swapTo(offer ? { kind: "release", offer } : { kind: "baked" });
       } catch (e) {
         log("error", "release check failed; still serving the previous one", { release: current?.id, err: String(e) });
       }
       if (booted && !current && !stopped) {
-        // Every fallback failed. Try the floor once more, else let the process be replaced.
+        // Every fallback failed: try the floor once more, else let the process be replaced.
         try {
-          await swapTo("baked");
+          await swapTo({ kind: "baked" });
         } catch (e) {
           log("error", "no server could start", { err: String(e) });
           onFatal(e);
         }
       }
     });
-    return busy;
   }
 
+  async function stop() {
+    stopped = true;
+    clearTimeout(timer);
+    proxy.server.close();
+    await Promise.all([...live].map(retire));
+  }
+
+  // Boot: newest release, else the last good one, else the baked code.
   await new Promise<void>((resolve) => proxy.server.listen(o.port, o.host ?? "0.0.0.0", resolve));
   if (o.source) await check();
-  // Nothing new (or the newest is bad): run the last release that worked, if it is still on disk.
-  if (!current && state.good && state.good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, state.good, "server.js"))) {
+  const good = state.good;
+  if (!current && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js"))) {
     try {
-      await swapTo({ installed: state.good });
+      await swapTo({ kind: "last-good", id: good });
     } catch (e) {
-      log("error", "last good release failed to start", { release: state.good, err: String(e) });
+      log("error", "last good release failed to start", { release: good, err: String(e) });
     }
   }
   if (!current) {
     try {
-      await swapTo("baked");
+      await swapTo({ kind: "baked" });
     } catch (e) {
-      await stopAll();
+      await stop();
       throw e;
     }
   }
-
   booted = true;
+
   const loop = () => {
     timer = setTimeout(() => void check().then(() => !stopped && loop()), pollMs);
   };
   if (o.source) loop();
 
-  async function stopAll() {
-    stopped = true;
-    clearTimeout(timer);
-    proxy.server.close();
-    await Promise.all([...live].map(stop));
-  }
-
-  return {
-    proxy,
-    current: () => current?.id,
-    check,
-    stop: stopAll,
-  };
+  return { proxy, current: () => current?.id, check, stop };
 }

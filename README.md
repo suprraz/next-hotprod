@@ -1,118 +1,154 @@
-# hotprod: `next-hotprod` (prototype)
+# hotprod
 
-Ship code to a self-hosted Next.js server in seconds, without a new container, without an upload
-endpoint, and without trusting the place the code is downloaded from.
+**Signed, zero-downtime code deploys for self-hosted Next.js.** `next-hotprod` swaps new code into
+a running server in seconds: no new container, no upload endpoint, automatic rollback.
 
-CI builds the app, signs it, and publishes it (GitHub Releases by default). A small supervisor on
-the server polls for new releases, verifies them, starts the new code beside the old, switches
-traffic once it is healthy, watches it, and switches back by itself if it falls over.
+- **Pull only.** The server fetches releases; nothing on it accepts code, so there is no deploy
+  endpoint to attack.
+- **Signed.** CI signs each release with an ed25519 key. The server refuses anything unsigned,
+  tampered with, expired, built for another app, or older than what it already runs.
+- **No dropped requests.** The new code starts beside the old; traffic moves only once it is
+  healthy, and in-flight requests (including long streams) finish on the old server.
+- **Automatic rollback.** If the new release crashes or fails health checks in its first minute,
+  traffic goes straight back and that release is never tried again.
+- **Old pages keep working.** For a few minutes after a swap, navigations and form submits from
+  pages the old build rendered still reach the old server.
+- **Small.** No runtime dependencies. Node 22.18+, `tar`, a Next.js `output: "standalone"` build.
 
-Lives in the DapT repo while it is proven on DapT; meant to become its own npm package.
+> Status: prototype, running against one production app. APIs and formats may change before 1.0.
+
+## Quick start
+
+**1. Make a key pair** (once):
+
+```sh
+npx next-hotprod keygen
+# HOTPROD_PUBLIC_KEYS=...   -> your servers
+# HOTPROD_SIGNING_KEY=...   -> a CI secret, nowhere else
+```
+
+**2. Build, sign and publish in CI.** Set `output: "standalone"` in `next.config`, then:
+
+```sh
+ID=$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}
+NEXT_DEPLOYMENT_ID=$ID npm run build
+HOTPROD_SIGNING_KEY=... npx next-hotprod pack --app my-app --id $ID --next . --out rel
+gh release create hotprod-$ID rel/$ID.tgz rel/release.json --latest=false
+```
+
+[`examples/github-actions.yml`](examples/github-actions.yml) is a complete workflow that keeps the
+signing key away from the job that runs your build.
+
+**3. Run your server through hotprod** instead of `node server.js`:
+
+```sh
+cd .next/standalone   # or wherever your standalone app lives
+HOTPROD_SOURCE=github:me/my-app HOTPROD_APP=my-app HOTPROD_PUBLIC_KEYS=... \
+HOTPROD_TOKEN=github_pat_...   # read-only, only for a private repo
+  npx next-hotprod run
+```
+
+It serves the app in the current folder, and from then on every new release CI publishes goes
+live within one poll interval.
 
 ## How it works
 
 ```
-CI (build job, no secrets)  ->  tarball
-CI (publish job, signing key) ->  release.json = ed25519 signature over {app, id, version, sha256, size, expires}
-                              ->  GitHub Release "hotprod-<id>" with <id>.tgz + release.json
+CI     build job (no secrets)    next build -> tarball
+       publish job (signing key) release.json: ed25519 over {app, id, version, sha256, size, expires}
+                                 -> GitHub Release hotprod-<id>: <id>.tgz + release.json
 
-server: next-hotprod run
-  every 30 s  poll the source (ETag; 304s are free)
-              verify signature, app, expiry          -> else ignore and log
-              version >= high-water mark, not bad   -> else refuse (replay protection)
-              download, check sha256 + size          -> only then untar
-              start `node server.js` on a free port, wait for the health path
-              route new requests to it; old server keeps in-flight requests
-              watch it (default 60 s) with the old server still warm
-                dies or 3 failed health checks -> route back, mark the release bad
-              else drain the old server and stop it
+server next-hotprod run          proxy on PORT, your app on a private port behind it
+       every 30 s                poll the source (ETags; unchanged answers cost nothing)
+                                 verify signature, app, expiry; refuse old versions
+                                 download, check sha256 and size, then unpack
+                                 start the new app beside the old one, wait until healthy
+                                 route new requests to it
+                                 watch it for 60 s; on a crash or 3 failed health checks, route back
+                                 drain the old app and stop it
 ```
 
-If nothing can be started, the code the server booted with (the "baked" folder) runs. After a
-restart it runs the last release that passed its watch window.
+The folder the server started from is the floor: if no release can run, that does. After a
+restart the server runs the last release that passed its watch window.
 
-## Security model
+## Release sources
 
-- **Nothing on the server accepts code.** The supervisor only makes outbound requests, so there
-  is no endpoint to attack. A compromised download location (bucket, CDN, GitHub account without
-  the key) can at worst withhold releases; it cannot serve code that runs.
-- **Signatures**: ed25519 over the exact bytes of the manifest, checked before it is parsed. The
-  tarball is trusted only through the signed sha256 and size, checked before `tar` runs.
-- **Replay**: `version` must not go below the highest accepted one (kept in `state.json`), so an
-  attacker can't re-serve an old, validly signed, vulnerable release. To roll back on purpose,
-  publish the old code again as a new version (re-run the workflow on the old commit).
-- **Freeze**: `expires` (90 days in DapT's workflow) stops an old release from being installed
-  forever; re-run the workflow to re-sign.
-- **App binding**: a release is signed for one app name and refused by any other.
-- **Key rotation**: `HOTPROD_PUBLIC_KEYS` takes several keys; signatures carry a key id.
-- **Key separation in CI**: the job that runs the build (and npm install scripts) never sees the
-  signing key; a separate job with no dependency install signs and publishes.
-- **Read-only token**: a private GitHub repo needs a fine-grained token with "Contents: read" on
-  that one repo. The token is never sent on the redirect to GitHub's storage.
+| `HOTPROD_SOURCE` | Where releases come from |
+|---|---|
+| `github:owner/repo` | The newest GitHub Release whose tag starts with `hotprod-`. A private repo needs `HOTPROD_TOKEN`: a fine-grained token with *Contents: read* on that repo only. |
+| `https://host/path/` | Any static host serving `release.json` and `<id>.tgz`: S3, R2, GCS, a CDN, nginx. |
+| `/a/local/folder` | The same two files in a folder, e.g. a mounted volume. |
 
-Not covered yet (see LATER.md): signing keys in a KMS or Sigstore keyless signing, a threshold of
-signers, and alerting when a release is refused.
+Trust comes from the signature, not the host, so a compromised bucket or repo can withhold
+releases but cannot make a server run its code. New sources are small; see
+[CONTRIBUTING.md](CONTRIBUTING.md#adding-a-release-source).
 
-## Use
-
-```sh
-npx next-hotprod keygen     # HOTPROD_SIGNING_KEY -> CI secret, HOTPROD_PUBLIC_KEYS -> server
-```
-
-CI, after `next build` with `output: "standalone"`:
-
-```sh
-HOTPROD_SIGNING_KEY=... npx next-hotprod pack --app myapp --id "$(date -u +%Y%m%d-%H%M%S)-${SHA::7}" --next . --out release
-gh release create "hotprod-<id>" release/<id>.tgz release/release.json --latest=false
-```
-
-Server (replaces `node server.js`):
-
-```sh
-HOTPROD_SOURCE=github:me/myapp HOTPROD_APP=myapp HOTPROD_PUBLIC_KEYS=... HOTPROD_TOKEN=... \
-  npx next-hotprod run
-```
+## Configuration
 
 | Variable | Default | |
 |---|---|---|
-| `HOTPROD_SOURCE` | (none: just run the baked app) | `github:owner/repo`, an `https://` folder with `release.json` and `<id>.tgz`, or a local folder |
+| `HOTPROD_SOURCE` | none: just run the app | see above |
 | `HOTPROD_APP` | | app name releases must be signed for |
-| `HOTPROD_PUBLIC_KEYS` | | trusted keys, comma separated |
+| `HOTPROD_PUBLIC_KEYS` | | trusted public keys, comma separated (several for key rotation) |
 | `HOTPROD_TOKEN` | | read-only token for a private source |
-| `HOTPROD_TAG_PREFIX` | `hotprod-` | GitHub tag prefix |
-| `PORT` | 3000 | public port; app servers use the next 99 |
-| `HOTPROD_BAKED_DIR` | current folder | standalone app to run when there is no release |
-| `HOTPROD_ROOT` | `~/.next-hotprod/<app>` | unpacked releases and `state.json`; keep it on a persistent disk |
-| `HOTPROD_HEALTH_PATH` | `/` | answers < 400 when the app is up |
-| `HOTPROD_POLL_MS` / `HOTPROD_WATCH_MS` / `HOTPROD_DRAIN_MS` | 30 s / 60 s / 5 min | |
-| `HOTPROD_SKEW_MS` | 5 min | old pages keep reaching the old server this long; 0 = off |
-| `HOTPROD_MIN_VERSION` | 0 | refuse anything older, even with no `state.json` |
+| `HOTPROD_TAG_PREFIX` | `hotprod-` | GitHub release tag prefix |
+| `PORT` | `3000` | public port; app servers use the next 99 ports |
+| `HOTPROD_BAKED_DIR` | current folder | the app to run when there is no release |
+| `HOTPROD_BAKED_ID` | `baked` | its release id in logs |
+| `HOTPROD_ROOT` | `~/.next-hotprod/<app>` | unpacked releases and `state.json`. **Keep it on a persistent disk**: it holds the replay protection. |
+| `HOTPROD_HEALTH_PATH` | `/` | answers below 400 when the app is up |
+| `HOTPROD_POLL_MS` | `30000` | how often to check for a release |
+| `HOTPROD_WATCH_MS` | `60000` | how long a new release is watched before it counts as good |
+| `HOTPROD_SKEW_MS` | `300000` | how long old pages keep reaching the old server; `0` = off |
+| `HOTPROD_DRAIN_MS` | `300000` | how long in-flight requests may take to finish on the old server |
+| `HOTPROD_MIN_VERSION` | `0` | refuse anything older, even with no `state.json` |
 
-## Old pages after a swap (skew protection)
+Logs are one JSON object per line on stdout (`"src":"hotprod"`).
 
-Nothing reloads while someone is on a page. Build each release with its own Next.js
-`deploymentId` (`NEXT_DEPLOYMENT_ID=<id> next build`): Next.js sends it as `x-deployment-id` on
-client navigations and server actions, and the proxy routes those from the previous release to the
-still-running old server for `HOTPROD_SKEW_MS` (default 5 min). A form opened before a deploy and
+## `pack` options
+
+| Option | |
+|---|---|
+| `--app`, `--id` | required. `--id` names the tarball and folder (`[A-Za-z0-9._-]`, up to 64). |
+| `--next <dir>` / `--dir <dir>` / `--tarball <file>` | a Next.js project after `next build`, a ready folder with `server.js`, or a ready tarball |
+| `--version <n>` | must only go up; defaults to the current time in seconds |
+| `--expires-days <n>` | default 30; re-sign (re-run CI) before it passes |
+| `--activate-in <s>` | synchronized switch for several servers, see below |
+| `--no-skew` | for security fixes: old pages stop reaching the old code at once |
+
+## Old pages after a swap
+
+Nothing reloads while someone is on a page. Build each release with its own `deploymentId`
+(`NEXT_DEPLOYMENT_ID=<id> next build`). Next.js sends it as `x-deployment-id` on client
+navigations and server actions, and for `HOTPROD_SKEW_MS` after a swap the proxy routes those from
+the previous build to the old server, which is still running. A form opened before a deploy and
 submitted after it reaches the code that rendered it. After the window, the next link click is a
-full page load onto the new release. The previous release's `/_next/static` files are kept too.
-The costs: two app servers in memory for that window, and anyone who sends the old
-`x-deployment-id` can still reach the old code during it. For a security fix, sign the
-release with `pack --no-skew` and the old server only finishes in-flight requests.
+full page load of the new release. The previous release's `/_next/static` files are kept as well.
+
+The cost is two app servers in memory for that window. Anyone can send an old `x-deployment-id`,
+so for a security fix sign the release with `--no-skew`.
 
 ## Several servers
 
-Each server polls and swaps on its own, so for a few seconds some run the new release and some the
-old, as in any rolling deploy. Changes must work with old and new code side by side.
-
-Optional synchronized switch: `pack --activate-in 120` signs an activation time into the release.
-Every server downloads it, starts it and health-checks it as soon as it sees it, but moves traffic
-only at that time, so the fleet switches within clock skew. A server that sees it late switches at once.
+Each server polls and swaps on its own, so for a few seconds some run the new release and some
+the old, as in any rolling deploy: changes must work with both side by side. To narrow that,
+`pack --activate-in 120` signs an activation time into the release. Every server downloads,
+starts and health-checks it as soon as it sees it, but moves traffic only at that time. A server
+that rolls back does so alone.
 
 ## Limits
 
-- Swaps the app code only. A new Node version, OS packages or env vars still need a new image.
-- Native modules in `node_modules` must be built for the server's OS and CPU, so build on the
-  same platform (DapT builds arm64 on `ubuntu-24.04-arm`).
-- Two app servers run side by side during a swap and its watch window: budget the memory.
-- A server that rolls back does so alone; the others keep the release (fleet-wide rollback is in LATER.md).
+- Swaps app code only. A new Node version, OS packages or environment variables need a new image.
+- Native modules must be built for the servers' OS and CPU: build on the same platform.
+- Two app servers share the machine during a swap, its watch window and the skew window.
+
+## More
+
+- [SECURITY.md](SECURITY.md): threat model, what is and isn't protected, reporting.
+- [ARCHITECTURE.md](ARCHITECTURE.md): how the code is laid out and the rules it keeps.
+- [CONTRIBUTING.md](CONTRIBUTING.md): setup, tests, adding a source.
+
+Roadmap: keyless signing (Sigstore / GitHub OIDC) and KMS keys, fleet-wide rollback, error-rate
+checks during the watch window, GitLab and Bitbucket sources, a build-on-server mode.
+
+MIT licensed.

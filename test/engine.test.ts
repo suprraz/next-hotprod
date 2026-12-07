@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { startEngine, type Engine } from "../src/engine.ts";
 import { generateKeyPair } from "../src/manifest.ts";
 import { pack } from "../src/pack.ts";
-import { urlSource } from "../src/sources.ts";
+import { folderSource } from "../src/sources/index.ts";
 import { fakeApp, freePort, get, tmpdir, type Mode } from "./helpers.ts";
 
 const k = generateKeyPair();
@@ -37,7 +37,7 @@ async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0,
     bakedDir: baked,
     bakedId: "baked",
     releaseRoot: root,
-    source: urlSource(ch.dir, { app: "demo", publicKeys: [k.publicKey] }),
+    source: folderSource(ch.dir, { app: "demo", publicKeys: [k.publicKey] }),
     pollMs: 3_600_000,
     watchMs: 1_500,
     drainMs: 1_000,

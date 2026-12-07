@@ -1,0 +1,6 @@
+export { folderSource } from "./folder.ts";
+export { githubSource } from "./github.ts";
+export { httpFetcher } from "./http.ts";
+export { installTarball, prune, verifiedOffer } from "./install.ts";
+export type { Fetcher, Offer, Source, TrustOptions } from "./types.ts";
+export { urlSource } from "./url.ts";

@@ -1,15 +1,25 @@
 {
   "name": "next-hotprod",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "description": "Signed, pull-based hot swaps for self-hosted Next.js: no new container, no upload endpoint, automatic rollback.",
+  "keywords": ["nextjs", "deploy", "zero-downtime", "hot-swap", "rollback", "self-hosted", "ed25519"],
   "license": "MIT",
   "type": "module",
   "bin": { "next-hotprod": "dist/cli.mjs" },
-  "exports": { ".": "./dist/index.mjs" },
-  "files": ["dist", "README.md", "LICENSE"],
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.mjs" } },
+  "files": ["dist", "README.md", "SECURITY.md", "LICENSE"],
   "engines": { "node": ">=22.18" },
   "scripts": {
-    "build": "esbuild src/cli.ts src/index.ts --bundle --platform=node --target=node22 --format=esm --outdir=dist --out-extension:.js=.mjs"
+    "build": "esbuild src/cli.ts src/index.ts --bundle --platform=node --target=node22 --format=esm --outdir=dist --out-extension:.js=.mjs && tsc -p tsconfig.build.json && node scripts/fix-dts.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
   }
 }

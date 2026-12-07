@@ -1,0 +1,56 @@
+# Security
+
+hotprod puts new code into production without a human at the server, so the design starts from
+one question: **who can make a server run code?** The answer should be "only someone holding the
+signing key", and even they cannot make it go backwards.
+
+## Threat model
+
+| Attacker controls | What they can do | Why not more |
+|---|---|---|
+| The network path to the source | Withhold or delay releases | TLS, then signatures: altered bytes fail verification |
+| The release host (bucket, CDN, GitHub repo or account) | Withhold releases, delete them, re-serve old ones | Without the key they can't sign; old ones are refused (version), stale ones expire; a missing release means "keep what runs", never "go back" |
+| The CI build job (a malicious dependency) | Ship whatever that build produces, signed | Nothing stops this: it is your code. Keep the signing key out of the build job so it can't be stolen and reused later |
+| The signing key | Ship any code | Keep it in one CI secret; rotate by adding a new public key, then removing the old one |
+| A client of the app | Send an old `x-deployment-id` to reach the previous build during the skew window | Sign security fixes with `--no-skew` |
+| The server's disk | Everything | Out of scope |
+
+## What the server checks, in order
+
+1. `release.json` is at most 64 KB and parses as an envelope.
+2. **Signature**: ed25519, by a key in `HOTPROD_PUBLIC_KEYS`, over the exact bytes of the manifest.
+   Nothing in the manifest is read before this passes.
+3. **Manifest**: well-formed fields; `id` limited to `[A-Za-z0-9._-]{1,64}` (it becomes a path).
+4. **App**: `app` equals `HOTPROD_APP`, so a key shared by several apps can't cross them.
+5. **Expiry**: `expires` is in the future (freeze protection: a host can't pin you to an old
+   release forever).
+6. **Version**: not below the highest version accepted (`state.json`, or `HOTPROD_MIN_VERSION`):
+   no replay of old, validly signed, vulnerable releases. To roll back on purpose, publish the old
+   code again as a new version.
+7. **Not known bad**: releases that failed to start or failed their watch window are never retried.
+8. **Tarball**: downloaded to a temporary file, size and sha256 checked against the manifest,
+   and only then unpacked with `tar --no-same-owner` into a fresh folder.
+
+## Other properties
+
+- **No inbound surface.** hotprod opens one port, the app's own; it only proxies to the app.
+  There is no admin or deploy endpoint.
+- **Tokens stay put.** `HOTPROD_TOKEN` is sent only to the configured host, never on a redirect
+  (GitHub asset downloads redirect to signed storage URLs), and never over plain http.
+- **Key separation in CI.** The example workflow builds in one job and signs in another that
+  installs nothing from your repository.
+- **Key rotation.** Signatures carry a key id; servers accept any key in `HOTPROD_PUBLIC_KEYS`.
+
+## Known gaps
+
+- One signature is enough; there is no threshold of signers yet.
+- The signing key is a long-lived secret. Keyless signing (Sigstore with GitHub OIDC) or a KMS
+  key is on the roadmap.
+- The high-water mark is only as durable as `HOTPROD_ROOT`. On ephemeral disks, set
+  `HOTPROD_MIN_VERSION` (for example to the version your image was built from).
+- A release that rolls back on one server does not roll back the others.
+
+## Reporting a vulnerability
+
+Please don't open a public issue. Use GitHub's private vulnerability reporting on this repository
+("Security" tab, "Report a vulnerability").

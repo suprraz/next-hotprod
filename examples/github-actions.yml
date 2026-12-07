@@ -1,0 +1,71 @@
+# Example: build a Next.js app, sign it, and publish it as a GitHub Release that servers running
+# `next-hotprod run` with HOTPROD_SOURCE=github:<owner>/<repo> pick up.
+#
+# Setup, once:
+#   npx next-hotprod keygen
+#   - HOTPROD_SIGNING_KEY  -> repository secret
+#   - HOTPROD_PUBLIC_KEYS  -> repository variable (and the servers' environment)
+# next.config: output: "standalone". Build on the same OS and CPU as your servers.
+name: hotprod release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs your code and its install scripts, so it never sees the signing key.
+  build:
+    runs-on: ubuntu-24.04 # match your servers: ubuntu-24.04-arm for arm64
+    outputs:
+      id: ${{ steps.meta.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - id: meta
+        run: echo "id=$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      # A per-release deploymentId lets next-hotprod keep old pages on the old server after a swap.
+      - run: npm run build
+        env:
+          NEXT_DEPLOYMENT_ID: ${{ steps.meta.outputs.id }}
+      - name: Assemble the standalone app
+        run: |
+          mkdir -p app && cp -a .next/standalone/. app/ && cp -a .next/static app/.next/static
+          [ -d public ] && cp -a public app/public
+          tar -czf release.tgz -C app .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release.tgz
+
+  # Signs and publishes. Installs nothing from your repo.
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+      - name: Sign
+        env:
+          HOTPROD_SIGNING_KEY: ${{ secrets.HOTPROD_SIGNING_KEY }}
+          HOTPROD_PUBLIC_KEYS: ${{ vars.HOTPROD_PUBLIC_KEYS }}
+          ID: ${{ needs.build.outputs.id }}
+        run: |
+          npx --yes next-hotprod@0 pack --app my-app --id "$ID" --commit "$GITHUB_SHA" --tarball release.tgz --out rel
+          npx --yes next-hotprod@0 verify rel/release.json --app my-app --tarball "rel/$ID.tgz"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ needs.build.outputs.id }}
+        run: gh release create "hotprod-$ID" "rel/$ID.tgz" rel/release.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "hotprod $ID" --notes "Signed release of $GITHUB_SHA"

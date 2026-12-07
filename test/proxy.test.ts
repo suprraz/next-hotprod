@@ -1,7 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { createProxy, type Proxy } from "../src/proxy";
+import { createProxy, type Proxy } from "../src/proxy.ts";
 
 const servers: http.Server[] = [];
 afterEach(() => {

@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import { generateKeyPair } from "../src/manifest.ts";
 import { pack } from "../src/pack.ts";
-import { githubSource, httpFetcher, urlSource, type Fetcher } from "../src/sources.ts";
+import { folderSource, githubSource, httpFetcher, urlSource, type Fetcher } from "../src/sources/index.ts";
 import { fakeApp, tmpdir } from "./helpers.ts";
 
 const k = generateKeyPair();
@@ -21,10 +21,10 @@ function release(id: string, version: number, app = "demo") {
   return out;
 }
 
-describe("urlSource (local folder)", () => {
+describe("folderSource", () => {
   it("offers a verified release and installs it after checking the hash", async () => {
     const dir = release("r1", 1);
-    const s = urlSource(dir, { app: "demo", publicKeys: [k.publicKey] });
+    const s = folderSource(dir, { app: "demo", publicKeys: [k.publicKey] });
     const offer = await s.poll();
     expect(offer).toMatchObject({ id: "r1", version: 1 });
     const root = tmpdir();
@@ -36,7 +36,7 @@ describe("urlSource (local folder)", () => {
   it("refuses to unpack a tarball that doesn't match the manifest", async () => {
     const dir = release("r1", 1);
     fs.appendFileSync(path.join(dir, "r1.tgz"), "tampered");
-    const offer = await urlSource(dir, { app: "demo", publicKeys: [k.publicKey] }).poll();
+    const offer = await folderSource(dir, { app: "demo", publicKeys: [k.publicKey] }).poll();
     const root = tmpdir();
     await expect(offer!.install(root)).rejects.toThrow(/larger than|size|sha256/);
     expect(fs.existsSync(path.join(root, "r1"))).toBe(false);
@@ -44,12 +44,12 @@ describe("urlSource (local folder)", () => {
 
   it("rejects a release.json signed with another key", async () => {
     const dir = release("r1", 1);
-    await expect(urlSource(dir, { app: "demo", publicKeys: [generateKeyPair().publicKey] }).poll()).rejects.toThrow(/trusted key/);
+    await expect(folderSource(dir, { app: "demo", publicKeys: [generateKeyPair().publicKey] }).poll()).rejects.toThrow(/trusted key/);
   });
 
   it("answers 'unchanged', never 'go back to the baked code', when the release disappears", async () => {
     const dir = release("r1", 1);
-    const s = urlSource(dir, { app: "demo", publicKeys: [k.publicKey] });
+    const s = folderSource(dir, { app: "demo", publicKeys: [k.publicKey] });
     expect(await s.poll()).toMatchObject({ id: "r1" });
     const saved = fs.readFileSync(path.join(dir, "release.json"));
     fs.rmSync(path.join(dir, "release.json"));
@@ -57,6 +57,40 @@ describe("urlSource (local folder)", () => {
     // When it comes back it is offered again.
     fs.writeFileSync(path.join(dir, "release.json"), saved);
     expect(await s.poll()).toMatchObject({ id: "r1" });
+  });
+});
+
+describe("urlSource", () => {
+  it("reads release.json and the tarball from any static host", async () => {
+    const dir = release("r1", 1);
+    const fetcher: Fetcher = {
+      text: async (url) => {
+        expect(url).toBe("https://cdn.example/app/release.json");
+        return fs.readFileSync(path.join(dir, "release.json"), "utf8");
+      },
+      stream: async (url) => {
+        expect(url).toBe("https://cdn.example/app/r1.tgz");
+        return fs.createReadStream(path.join(dir, "r1.tgz"));
+      },
+    };
+    const offer = await urlSource("https://cdn.example/app", { app: "demo", publicKeys: [k.publicKey], fetcher }).poll();
+    expect(fs.existsSync(path.join(await offer!.install(tmpdir()), "server.js"))).toBe(true);
+  });
+
+  it("answers 'unchanged' on a 404", async () => {
+    const fetcher: Fetcher = {
+      text: async () => {
+        throw Object.assign(new Error("nope"), { status: 404 });
+      },
+      stream: async () => {
+        throw new Error("unreachable");
+      },
+    };
+    expect(await urlSource("https://cdn.example/app", { app: "demo", publicKeys: [k.publicKey], fetcher }).poll()).toBeUndefined();
+  });
+
+  it("refuses plain http", () => {
+    expect(() => urlSource("http://cdn.example/app", { app: "demo", publicKeys: [k.publicKey] })).toThrow(/https/);
   });
 });
 

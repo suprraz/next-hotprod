@@ -1,7 +1,8 @@
 #!/usr/bin/env node
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { parseArgs } from "node:util";
-import { defaultRoot, num, sourceFromEnv } from "./config.ts";
+import { engineOptionsFromEnv, num } from "./config.ts";
 import { startEngine } from "./engine.ts";
 import { generateKeyPair, keyId, parsePublicKeys, verifyEnvelope } from "./manifest.ts";
 import { pack } from "./pack.ts";
@@ -60,10 +61,10 @@ async function main(argv: string[]) {
       const r = pack({
         app: v.app,
         id: v.id,
-        version: num(v.version, undefined),
+        version: num(v.version),
         commit: v.commit,
-        expiresDays: num(v["expires-days"], 30),
-        activateInSeconds: num(v["activate-in"], undefined),
+        expiresDays: num(v["expires-days"]) ?? 30,
+        activateInSeconds: num(v["activate-in"]),
         noSkew: v["no-skew"],
         privateKey,
         outDir: v.out!,
@@ -84,26 +85,14 @@ async function main(argv: string[]) {
       const m = verifyEnvelope(fs.readFileSync(positionals[0], "utf8"), { app: v.app, publicKeys: parsePublicKeys(env.HOTPROD_PUBLIC_KEYS) });
       if (v.tarball) {
         const bytes = fs.readFileSync(v.tarball);
-        const sha = (await import("node:crypto")).createHash("sha256").update(bytes).digest("hex");
+        const sha = crypto.createHash("sha256").update(bytes).digest("hex");
         if (sha !== m.sha256 || bytes.length !== m.size) throw new Error("tarball does not match the manifest");
       }
       console.log(JSON.stringify(m, null, 2));
       return;
     }
     case "run": {
-      const engine = await startEngine({
-        port: num(env.PORT, 3000)!,
-        bakedDir: env.HOTPROD_BAKED_DIR || process.cwd(),
-        bakedId: env.HOTPROD_BAKED_ID || "baked",
-        releaseRoot: defaultRoot(env.HOTPROD_APP),
-        source: sourceFromEnv(env),
-        pollMs: num(env.HOTPROD_POLL_MS, undefined),
-        drainMs: num(env.HOTPROD_DRAIN_MS, undefined),
-        watchMs: num(env.HOTPROD_WATCH_MS, undefined),
-        skewMs: num(env.HOTPROD_SKEW_MS, undefined),
-        healthPath: env.HOTPROD_HEALTH_PATH,
-        minVersion: num(env.HOTPROD_MIN_VERSION, undefined),
-      });
+      const engine = await startEngine(engineOptionsFromEnv(env));
       const shutdown = () => void engine.stop().then(() => process.exit(0));
       process.on("SIGTERM", shutdown);
       process.on("SIGINT", shutdown);
