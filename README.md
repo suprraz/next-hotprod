@@ -1,0 +1,99 @@
+# next-hotswap (prototype)
+
+Ship code to a self-hosted Next.js server in seconds, without a new container, without an upload
+endpoint, and without trusting the place the code is downloaded from.
+
+CI builds the app, signs it, and publishes it (GitHub Releases by default). A small supervisor on
+the server polls for new releases, verifies them, starts the new code beside the old, switches
+traffic once it is healthy, watches it, and switches back by itself if it falls over.
+
+Lives in the DapT repo while it is proven on DapT; meant to become its own npm package.
+
+## How it works
+
+```
+CI (build job, no secrets)  ->  tarball
+CI (publish job, signing key) ->  release.json = ed25519 signature over {app, id, version, sha256, size, expires}
+                              ->  GitHub Release "hotswap-<id>" with <id>.tgz + release.json
+
+server: next-hotswap run
+  every 30 s  poll the source (ETag; 304s are free)
+              verify signature, app, expiry          -> else ignore and log
+              version >= high-water mark, not bad   -> else refuse (replay protection)
+              download, check sha256 + size          -> only then untar
+              start `node server.js` on a free port, wait for the health path
+              route new requests to it; old server keeps in-flight requests
+              watch it (default 60 s) with the old server still warm
+                dies or 3 failed health checks -> route back, mark the release bad
+              else drain the old server and stop it
+```
+
+If nothing can be started, the code the server booted with (the "baked" folder) runs. After a
+restart it runs the last release that passed its watch window.
+
+## Security model
+
+- **Nothing on the server accepts code.** The supervisor only makes outbound requests, so there
+  is no endpoint to attack. A compromised download location (bucket, CDN, GitHub account without
+  the key) can at worst withhold releases; it cannot serve code that runs.
+- **Signatures**: ed25519 over the exact bytes of the manifest, checked before it is parsed. The
+  tarball is trusted only through the signed sha256 and size, checked before `tar` runs.
+- **Replay**: `version` must not go below the highest accepted one (kept in `state.json`), so an
+  attacker can't re-serve an old, validly signed, vulnerable release. To roll back on purpose,
+  publish the old code again as a new version (re-run the workflow on the old commit).
+- **Freeze**: `expires` (90 days in DapT's workflow) stops an old release from being installed
+  forever; re-run the workflow to re-sign.
+- **App binding**: a release is signed for one app name and refused by any other.
+- **Key rotation**: `HOTSWAP_PUBLIC_KEYS` takes several keys; signatures carry a key id.
+- **Key separation in CI**: the job that runs the build (and npm install scripts) never sees the
+  signing key; a separate job with no dependency install signs and publishes.
+- **Read-only token**: a private GitHub repo needs a fine-grained token with "Contents: read" on
+  that one repo. The token is never sent on the redirect to GitHub's storage.
+
+Not covered yet (see LATER.md): signing keys in a KMS or Sigstore keyless signing, a threshold of
+signers, and alerting when a release is refused.
+
+## Use
+
+```sh
+npx next-hotswap keygen     # HOTSWAP_SIGNING_KEY -> CI secret, HOTSWAP_PUBLIC_KEYS -> server
+```
+
+CI, after `next build` with `output: "standalone"`:
+
+```sh
+HOTSWAP_SIGNING_KEY=... npx next-hotswap pack --app myapp --id "$(date -u +%Y%m%d-%H%M%S)-${SHA::7}" --next . --out release
+gh release create "hotswap-<id>" release/<id>.tgz release/release.json --latest=false
+```
+
+Server (replaces `node server.js`):
+
+```sh
+HOTSWAP_SOURCE=github:me/myapp HOTSWAP_APP=myapp HOTSWAP_PUBLIC_KEYS=... HOTSWAP_TOKEN=... \
+  npx next-hotswap run
+```
+
+| Variable | Default | |
+|---|---|---|
+| `HOTSWAP_SOURCE` | (none: just run the baked app) | `github:owner/repo`, an `https://` folder with `release.json` and `<id>.tgz`, or a local folder |
+| `HOTSWAP_APP` | | app name releases must be signed for |
+| `HOTSWAP_PUBLIC_KEYS` | | trusted keys, comma separated |
+| `HOTSWAP_TOKEN` | | read-only token for a private source |
+| `HOTSWAP_TAG_PREFIX` | `hotswap-` | GitHub tag prefix |
+| `PORT` | 3000 | public port; app servers use the next 99 |
+| `HOTSWAP_BAKED_DIR` | current folder | standalone app to run when there is no release |
+| `HOTSWAP_ROOT` | `~/.next-hotswap/<app>` | unpacked releases and `state.json`; keep it on a persistent disk |
+| `HOTSWAP_HEALTH_PATH` | `/` | answers < 400 when the app is up |
+| `HOTSWAP_POLL_MS` / `HOTSWAP_WATCH_MS` / `HOTSWAP_DRAIN_MS` | 30 s / 60 s / 5 min | |
+| `HOTSWAP_MIN_VERSION` | 0 | refuse anything older, even with no `state.json` |
+
+The app keeps `/_next/static` files of the previous release, and should set a per-release
+`deploymentId` (`NEXT_DEPLOYMENT_ID`) so browsers on an old page reload instead of mixing versions.
+
+## Limits
+
+- Swaps the app code only. A new Node version, OS packages or env vars still need a new image.
+- Native modules in `node_modules` must be built for the server's OS and CPU, so build on the
+  same platform (DapT builds arm64 on `ubuntu-24.04-arm`).
+- Two app servers run side by side during a swap and its watch window: budget the memory.
+- One server process per machine; several replicas each poll and swap on their own.

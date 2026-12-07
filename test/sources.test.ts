@@ -1,0 +1,110 @@
+import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { afterEach, describe, expect, it } from "vitest";
+import { generateKeyPair } from "../src/manifest.ts";
+import { pack } from "../src/pack.ts";
+import { githubSource, httpFetcher, urlSource, type Fetcher } from "../src/sources.ts";
+import { fakeApp, tmpdir } from "./helpers.ts";
+
+const k = generateKeyPair();
+const servers: http.Server[] = [];
+afterEach(() => servers.splice(0).forEach((s) => s.close()));
+
+function release(id: string, version: number, app = "demo") {
+  const src = tmpdir();
+  fakeApp(src, id);
+  const out = tmpdir();
+  pack({ app, id, version, privateKey: k.privateKey, outDir: out, dir: src });
+  return out;
+}
+
+describe("urlSource (local folder)", () => {
+  it("offers a verified release and installs it after checking the hash", async () => {
+    const dir = release("r1", 1);
+    const s = urlSource(dir, { app: "demo", publicKeys: [k.publicKey] });
+    const offer = await s.poll();
+    expect(offer).toMatchObject({ id: "r1", version: 1 });
+    const root = tmpdir();
+    const installed = await offer!.install(root);
+    expect(fs.readFileSync(path.join(installed, "server.js"), "utf8")).toContain('"r1"');
+    expect(await s.poll()).toBeUndefined();
+  });
+
+  it("refuses to unpack a tarball that doesn't match the manifest", async () => {
+    const dir = release("r1", 1);
+    fs.appendFileSync(path.join(dir, "r1.tgz"), "tampered");
+    const offer = await urlSource(dir, { app: "demo", publicKeys: [k.publicKey] }).poll();
+    const root = tmpdir();
+    await expect(offer!.install(root)).rejects.toThrow(/larger than|size|sha256/);
+    expect(fs.existsSync(path.join(root, "r1"))).toBe(false);
+  });
+
+  it("rejects a release.json signed with another key", async () => {
+    const dir = release("r1", 1);
+    await expect(urlSource(dir, { app: "demo", publicKeys: [generateKeyPair().publicKey] }).poll()).rejects.toThrow(/trusted key/);
+  });
+
+  it("returns null when there is no release", async () => {
+    expect(await urlSource(tmpdir(), { app: "demo", publicKeys: [k.publicKey] }).poll()).toBeNull();
+  });
+});
+
+describe("githubSource", () => {
+  it("picks the newest hotswap release and downloads its assets", async () => {
+    const dir = release("r2", 2);
+    const files: Record<string, string> = {
+      "https://api/repos/o/r/releases?per_page=20": JSON.stringify([
+        { tag_name: "v9", draft: false, assets: [] },
+        { tag_name: "hotswap-r3", draft: true, assets: [{ name: "release.json", url: "draft" }] },
+        {
+          tag_name: "hotswap-r2",
+          draft: false,
+          assets: [
+            { name: "release.json", url: "asset/json" },
+            { name: "r2.tgz", url: "asset/tgz" },
+          ],
+        },
+      ]),
+      "asset/json": fs.readFileSync(path.join(dir, "release.json"), "utf8"),
+    };
+    const fetcher: Fetcher = {
+      text: async (url) => files[url],
+      stream: async (url) => {
+        expect(url).toBe("asset/tgz");
+        return fs.createReadStream(path.join(dir, "r2.tgz"));
+      },
+    };
+    const s = githubSource("o/r", { app: "demo", publicKeys: [k.publicKey], api: "https://api", fetcher });
+    const offer = await s.poll();
+    expect(offer).toMatchObject({ id: "r2", version: 2 });
+    expect(fs.existsSync(path.join(await offer!.install(tmpdir()), "server.js"))).toBe(true);
+  });
+});
+
+describe("httpFetcher", () => {
+  it("sends the token to the origin but never across a redirect, and honors ETags", async () => {
+    const seen: Array<{ url: string; auth?: string }> = [];
+    const s = http.createServer((req, res) => {
+      seen.push({ url: req.url!, auth: req.headers.authorization });
+      if (req.url === "/start") res.writeHead(302, { location: "/storage" }).end();
+      else if (req.headers["if-none-match"] === '"v1"') res.writeHead(304).end();
+      else res.writeHead(200, { etag: '"v1"' }).end("payload");
+    });
+    servers.push(s);
+    await new Promise<void>((r) => s.listen(0, "127.0.0.1", () => r()));
+    const base = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+    const f = httpFetcher("secret");
+    const etag: { value?: string } = {};
+    expect(await f.text(`${base}/start`, etag)).toBe("payload");
+    expect(seen).toEqual([
+      { url: "/start", auth: "Bearer secret" },
+      { url: "/storage", auth: undefined },
+    ]);
+    expect(await f.text(`${base}/storage`, etag)).toBeUndefined();
+    const body = await f.stream(`${base}/storage`);
+    expect(body).toBeInstanceOf(Readable);
+  });
+});

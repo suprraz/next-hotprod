@@ -1,0 +1,143 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { startEngine, type Engine } from "../src/engine.ts";
+import { generateKeyPair } from "../src/manifest.ts";
+import { pack } from "../src/pack.ts";
+import { urlSource } from "../src/sources.ts";
+import { fakeApp, freePort, get, tmpdir, type Mode } from "./helpers.ts";
+
+const k = generateKeyPair();
+const engines: Engine[] = [];
+afterEach(async () => {
+  await Promise.all(engines.splice(0).map((e) => e.stop()));
+});
+
+/** A release channel in a folder, and a way to publish to it. */
+function channel() {
+  const dir = tmpdir();
+  return {
+    dir,
+    publish(id: string, version: number, mode: Mode = "ok") {
+      const src = tmpdir();
+      fakeApp(src, id, mode);
+      pack({ app: "demo", id, version, privateKey: k.privateKey, outDir: dir, dir: src });
+    },
+  };
+}
+
+async function boot(ch: ReturnType<typeof channel>, root = tmpdir()) {
+  const baked = tmpdir();
+  fakeApp(baked, "baked");
+  const port = freePort();
+  const logs: string[] = [];
+  const engine = await startEngine({
+    port,
+    host: "127.0.0.1",
+    bakedDir: baked,
+    bakedId: "baked",
+    releaseRoot: root,
+    source: urlSource(ch.dir, { app: "demo", publicKeys: [k.publicKey] }),
+    pollMs: 3_600_000,
+    watchMs: 1_500,
+    drainMs: 1_000,
+    readyMs: 5_000,
+    log: (_l, msg, extra) => logs.push(`${msg} ${JSON.stringify(extra ?? {})}`),
+  });
+  engines.push(engine);
+  return { engine, port, logs, root };
+}
+
+describe("engine", () => {
+  it("runs the baked app when there is no release, then swaps to a published one", async () => {
+    const ch = channel();
+    const { engine, port, root } = await boot(ch);
+    expect((await get(port)).body).toBe("baked");
+    ch.publish("r1", 1);
+    await engine.check();
+    expect(engine.current()).toBe("r1");
+    expect((await get(port)).body).toBe("r1");
+    // The previous release's static files are kept for browsers still on old pages.
+    expect(fs.existsSync(path.join(root, "r1/.next/static/baked.js"))).toBe(true);
+  });
+
+  it("never goes back to an older version, even after a restart", async () => {
+    const ch = channel();
+    const root = tmpdir();
+    ch.publish("r5", 5);
+    const a = await boot(ch, root);
+    expect(a.engine.current()).toBe("r5");
+    await a.engine.stop();
+    engines.splice(engines.indexOf(a.engine), 1);
+
+    ch.publish("r4", 4); // replayed older release
+    const b = await boot(ch, root);
+    // The replayed r4 is refused; the server stays on r5, the last release that worked.
+    expect(b.engine.current()).toBe("r5");
+    expect(b.logs.join("\n")).toMatch(/refusing release older/);
+  });
+
+  it("keeps serving the old release when a new one never becomes healthy", async () => {
+    const ch = channel();
+    ch.publish("r1", 1);
+    const { engine, port, logs } = await boot(ch);
+    ch.publish("r2", 2, "never-healthy");
+    await engine.check();
+    expect(engine.current()).toBe("r1");
+    expect((await get(port)).body).toBe("r1");
+    expect(logs.join("\n")).toMatch(/r2 not healthy/);
+  });
+
+  it("rolls back to the previous server when the new one crashes after going live", async () => {
+    const ch = channel();
+    ch.publish("r1", 1);
+    const { engine, port, logs, root } = await boot(ch);
+    ch.publish("r2", 2, "crash-soon");
+    await engine.check();
+    expect(engine.current()).toBe("r1");
+    expect((await get(port)).body).toBe("r1");
+    expect(logs.join("\n")).toMatch(/rolling back/);
+    expect(JSON.parse(fs.readFileSync(path.join(root, "state.json"), "utf8")).bad).toContain("r2");
+    // The bad release is not retried.
+    await engine.check();
+    expect(engine.current()).toBe("r1");
+  });
+
+  it("rolls back when the new server turns unhealthy after going live", async () => {
+    const ch = channel();
+    ch.publish("r1", 1);
+    const { engine, port } = await boot(ch);
+    ch.publish("r2", 2, "sick-soon");
+    await engine.check();
+    expect(engine.current()).toBe("r1");
+    expect((await get(port)).body).toBe("r1");
+  });
+
+  it("recovers with the next good release after a bad one", async () => {
+    const ch = channel();
+    ch.publish("r1", 1);
+    const { engine, port } = await boot(ch);
+    ch.publish("r2", 2, "crash-soon");
+    await engine.check();
+    ch.publish("r3", 3);
+    await engine.check();
+    expect(engine.current()).toBe("r3");
+    expect((await get(port)).body).toBe("r3");
+  });
+
+  it("after a restart, runs the last good release if the newest one is bad", async () => {
+    const ch = channel();
+    const root = tmpdir();
+    ch.publish("r1", 1);
+    const a = await boot(ch, root);
+    ch.publish("r2", 2, "crash-soon");
+    await a.engine.check();
+    expect(a.engine.current()).toBe("r1");
+    await a.engine.stop();
+    engines.splice(engines.indexOf(a.engine), 1);
+
+    const b = await boot(ch, root);
+    expect(b.engine.current()).toBe("r1");
+    expect((await get(b.port)).body).toBe("r1");
+  });
+});
