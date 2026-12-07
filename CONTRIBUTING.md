@@ -55,7 +55,7 @@ row to the README's sources table.
 ## Releasing (maintainers)
 
 Bump `version` in `package.json`, update the changelog in the release notes, `npm run check`,
-`npm run build`, `npm publish --provenance` from CI.
+then run the "Publish to npm" workflow from the Actions tab (trusted publishing, no token).
 
 `prepare` builds `dist/`, so the package also installs straight from git
 (`npm install github:suprraz/next-hotprod#<commit>`) before or between npm releases.

@@ -1,0 +1,31 @@
+# Publishes to npm with trusted publishing (OIDC): no npm token is stored anywhere.
+# npm side: package settings > Trusted publisher > GitHub Actions, repo suprraz/next-hotprod,
+# workflow publish.yml. Run it from the Actions tab after bumping `version` in package.json.
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@^11.5.1
+      - run: npm ci
+      - run: npm run check
+        env:
+          HOTPROD_ONLINE_TESTS: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+      # prepare builds dist/ before packing.
+      - run: npm publish --access public
