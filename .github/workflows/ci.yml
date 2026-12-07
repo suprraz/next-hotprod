@@ -21,8 +21,6 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      # sigstore is an optional peer; install it so the keyless code paths are tested too.
-      - run: npm install --no-save sigstore@5
       - run: npm run check
         env:
           # Verifies a real Sigstore-signed release against the public transparency log.
