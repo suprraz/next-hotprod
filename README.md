@@ -97,6 +97,12 @@ hash checks are the same as with keys. `sigstore` is an optional dependency, nee
 machines that sign or verify this way, and verification fetches Sigstore's trust root
 (`tuf-repo-cdn.sigstore.dev`) and refreshes it daily.
 
+**Bundled servers.** next-hotprod loads `sigstore` at runtime by name, so a bundler (esbuild,
+webpack) leaves it out. If you bundle your server, ship `sigstore` beside the bundle: e.g. a small
+`package.json` with only `sigstore` and `npm ci --omit=dev` into a `node_modules` next to it. Its trust
+root cache lives under `$XDG_DATA_HOME` (default `~/.local/share`): point that at a writable
+folder if your server user has no home.
+
 Signing records the identity (repository, workflow, commit) in Sigstore's **public** transparency
 logs. That's ideal for open-source apps; for a private repository it publishes its name. To move
 from a key to keyless, set both `HOTPROD_PUBLIC_KEYS` and `HOTPROD_SIGSTORE_IDENTITY`: either
@@ -109,6 +115,14 @@ signature is accepted until you remove the key.
 | `github:owner/repo` | The newest GitHub Release whose tag starts with `hotprod-`. A private repo needs `HOTPROD_TOKEN`: a fine-grained token with *Contents: read* on that repo only. |
 | `https://host/path/` | Any static host serving `release.json` and `<id>.tgz`: S3, R2, GCS, a CDN, nginx. |
 | `/a/local/folder` | The same two files in a folder, e.g. a mounted volume. |
+
+**A private bucket, from code.** `urlSource(base, { app, trust, fetcher })` takes any `Fetcher`
+(`text(url, etag)` and `stream(url)`), so a server can read a private S3 bucket with its own cloud
+role instead of a token: wrap `GetObjectCommand`, return `undefined` on 304 and throw
+`{ status: 404 }` when `release.json` is missing. With GitHub Actions publishing to AWS through
+OIDC, note that repositories created after July 2026 get an immutable subject,
+`repo:<owner>@<owner-id>/<repo>@<repo-id>:ref:refs/heads/main`, in the token: match that in the
+IAM role's trust policy.
 
 Trust comes from the signature, not the host, so a compromised bucket or repo can withhold
 releases but cannot make a server run its code. New sources are small; see
