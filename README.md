@@ -1,202 +1,43 @@
 # hotprod
 
-**Signed, zero-downtime code deploys for self-hosted Next.js.** `next-hotprod` swaps new code into
-a running server in seconds: no new container, no upload endpoint, automatic rollback.
+**Deploy self-hosted Next.js in seconds.** Push to main, and your running server swaps in the new
+code with no new container, no dropped requests, and automatic rollback if it breaks.
 
-- **Pull only.** The server fetches releases; nothing on it accepts code, so there is no deploy
-  endpoint to attack.
-- **Signed.** CI signs each release with an ed25519 key. The server refuses anything unsigned,
-  tampered with, expired, built for another app, or older than what it already runs.
-- **No dropped requests.** The new code starts beside the old; traffic moves only once it is
-  healthy, and in-flight requests (including long streams) finish on the old server.
-- **Automatic rollback.** If the new release crashes or fails health checks in its first minute,
-  traffic goes straight back and that release is never tried again.
-- **Old pages keep working.** For a few minutes after a swap, navigations and form submits from
-  pages the old build rendered still reach the old server.
-- **Small.** No runtime dependencies (keyless signing optionally uses `sigstore`). Node 22.18+, `tar`, a Next.js `output: "standalone"` build.
+- **Fast.** New code is live seconds after CI finishes. No image build, no container restart.
+- **Zero downtime.** The new version starts beside the old one and takes traffic only once healthy.
+- **Safe.** A crash in the first minute rolls back on its own. Pages open during a deploy keep working.
+- **Secure by default.** Every release is signed by your CI. Servers pull and verify; nothing on
+  them accepts uploads, and there are no keys to manage.
 
-> Status: prototype, running against one production app. APIs and formats may change before 1.0.
+## Try it
 
-## Quick start
+**1.** In `next.config`, set `output: "standalone"`.
 
-**1. Make a key pair** (once), or skip this and [sign keylessly](#keyless-signing):
+**2.** Copy [`examples/github-actions.yml`](examples/github-actions.yml) to
+`.github/workflows/hotprod.yml` and set your app name in it. Each run builds, signs and publishes a
+release.
+
+**3.** On your server, start the app through hotprod instead of `node server.js`:
 
 ```sh
-npx next-hotprod keygen --github     # signing key -> Actions secret HOTPROD_SIGNING_KEY, via gh
-# HOTPROD_PUBLIC_KEYS=...            -> your servers
-```
-
-The signing key is never printed or written to disk. Not on GitHub? `--out <file>` writes it to a
-mode-600 file for your CI's secret store instead.
-
-**2. Build, sign and publish in CI.** Set `output: "standalone"` in `next.config`, then:
-
-```sh
-ID=$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}
-NEXT_DEPLOYMENT_ID=$ID npm run build
-HOTPROD_SIGNING_KEY=... npx next-hotprod pack --app my-app --id $ID --next . --out rel
-gh release create hotprod-$ID rel/$ID.tgz rel/release.json --latest=false
-```
-
-[`examples/github-actions.yml`](examples/github-actions.yml) is a complete workflow: it signs
-keylessly in a job that installs nothing from your repository, separate from the job that runs
-your build.
-
-**3. Run your server through hotprod** instead of `node server.js`:
-
-```sh
-cd .next/standalone   # or wherever your standalone app lives
-HOTPROD_SOURCE=github:me/my-app HOTPROD_APP=my-app HOTPROD_PUBLIC_KEYS=... \
-HOTPROD_TOKEN=github_pat_...   # read-only, only for a private repo
+# in your standalone app folder (.next/standalone, with static files copied in)
+npm i next-hotprod sigstore
+HOTPROD_SOURCE=github:me/my-app \
+HOTPROD_APP=my-app \
+HOTPROD_SIGSTORE_IDENTITY=https://github.com/me/my-app/.github/workflows/hotprod.yml@refs/heads/main \
   npx next-hotprod run
 ```
 
-It serves the app in the current folder, and from then on every new release CI publishes goes
-live within one poll interval.
+That's it. Every release your workflow publishes goes live within about 30 seconds.
 
-## How it works
-
-```
-CI     build job (no secrets)    next build -> tarball
-       publish job (signing key) release.json: ed25519 over {app, id, version, sha256, size, expires}
-                                 -> GitHub Release hotprod-<id>: <id>.tgz + release.json
-
-server next-hotprod run          proxy on PORT, your app on a private port behind it
-       every 30 s                poll the source (ETags; unchanged answers cost nothing)
-                                 verify signature, app, expiry; refuse old versions
-                                 download, check sha256 and size, then unpack
-                                 start the new app beside the old one, wait until healthy
-                                 route new requests to it
-                                 watch it for 60 s; on a crash or 3 failed health checks, route back
-                                 drain the old app and stop it
-```
-
-The folder the server started from is the floor: if no release can run, that does. After a
-restart the server runs the last release that passed its watch window.
-
-## Keyless signing
-
-Instead of a key, CI can sign with its own identity through [Sigstore](https://www.sigstore.dev):
-GitHub gives each workflow run a short-lived identity token, Sigstore turns it into a certificate
-valid for about 10 minutes that names the workflow, and the server trusts that name. There is no
-signing key to store, leak or rotate.
-
-```sh
-# CI (GitHub Actions job with `permissions: id-token: write`)
-npm i sigstore
-npx next-hotprod pack --keyless --app my-app --id $ID --next . --out rel
-
-# server
-npm i sigstore
-HOTPROD_SIGSTORE_IDENTITY=https://github.com/me/my-app/.github/workflows/hotprod.yml@refs/heads/main \
-  HOTPROD_SOURCE=github:me/my-app HOTPROD_APP=my-app npx next-hotprod run
-```
-
-The identity is exact: another repository, workflow file or branch is refused. Version, expiry and
-hash checks are the same as with keys. `sigstore` is an optional dependency, needed only on
-machines that sign or verify this way, and verification fetches Sigstore's trust root
-(`tuf-repo-cdn.sigstore.dev`) and refreshes it daily.
-
-**Bundled servers.** next-hotprod loads `sigstore` at runtime by name, so a bundler (esbuild,
-webpack) leaves it out. If you bundle your server, ship `sigstore` beside the bundle: e.g. a small
-`package.json` with only `sigstore` and `npm ci --omit=dev` into a `node_modules` next to it. Its trust
-root cache lives under `$XDG_DATA_HOME` (default `~/.local/share`): point that at a writable
-folder if your server user has no home.
-
-Signing records the identity (repository, workflow, commit) in Sigstore's **public** transparency
-logs. That's ideal for open-source apps; for a private repository it publishes its name. To move
-from a key to keyless, set both `HOTPROD_PUBLIC_KEYS` and `HOTPROD_SIGSTORE_IDENTITY`: either
-signature is accepted until you remove the key.
-
-## Release sources
-
-| `HOTPROD_SOURCE` | Where releases come from |
-|---|---|
-| `github:owner/repo` | The newest GitHub Release whose tag starts with `hotprod-`. A private repo needs `HOTPROD_TOKEN`: a fine-grained token with *Contents: read* on that repo only. |
-| `https://host/path/` | Any static host serving `release.json` and `<id>.tgz`: S3, R2, GCS, a CDN, nginx. |
-| `/a/local/folder` | The same two files in a folder, e.g. a mounted volume. |
-
-**A private bucket, from code.** `urlSource(base, { app, trust, fetcher })` takes any `Fetcher`
-(`text(url, etag)` and `stream(url)`), so a server can read a private S3 bucket with its own cloud
-role instead of a token: wrap `GetObjectCommand`, return `undefined` on 304 and throw
-`{ status: 404 }` when `release.json` is missing. With GitHub Actions publishing to AWS through
-OIDC, note that repositories created after July 2026 get an immutable subject,
-`repo:<owner>@<owner-id>/<repo>@<repo-id>:ref:refs/heads/main`, in the token: match that in the
-IAM role's trust policy.
-
-Trust comes from the signature, not the host, so a compromised bucket or repo can withhold
-releases but cannot make a server run its code. New sources are small; see
-[CONTRIBUTING.md](CONTRIBUTING.md#adding-a-release-source).
-
-## Configuration
-
-| Variable | Default | |
-|---|---|---|
-| `HOTPROD_SOURCE` | none: just run the app | see above |
-| `HOTPROD_APP` | | app name releases must be signed for |
-| `HOTPROD_PUBLIC_KEYS` | | trusted public keys, comma separated (several for key rotation) |
-| `HOTPROD_SIGSTORE_IDENTITY` | | keyless: the exact signer identity to trust: a GitHub workflow URI (see above), or an email for other CI systems and cloud service accounts |
-| `HOTPROD_SIGSTORE_ISSUER` | GitHub Actions | keyless: the identity's OIDC issuer |
-| `HOTPROD_TOKEN` | | read-only token for a private source |
-| `HOTPROD_TAG_PREFIX` | `hotprod-` | GitHub release tag prefix |
-| `PORT` | `3000` | public port; app servers use the next 99 ports |
-| `HOTPROD_BAKED_DIR` | current folder | the app to run when there is no release |
-| `HOTPROD_BAKED_ID` | `baked` | its release id in logs |
-| `HOTPROD_ROOT` | `~/.next-hotprod/<app>` | unpacked releases and `state.json`. **Keep it on a persistent disk**: it holds the replay protection. |
-| `HOTPROD_HEALTH_PATH` | `/` | answers below 400 when the app is up |
-| `HOTPROD_POLL_MS` | `30000` | how often to check for a release |
-| `HOTPROD_WATCH_MS` | `60000` | how long a new release is watched before it counts as good |
-| `HOTPROD_SKEW_MS` | `300000` | how long old pages keep reaching the old server; `0` = off |
-| `HOTPROD_DRAIN_MS` | `300000` | how long in-flight requests may take to finish on the old server |
-| `HOTPROD_MIN_VERSION` | `0` | refuse anything older, even with no `state.json` |
-
-Logs are one JSON object per line on stdout (`"src":"hotprod"`).
-
-## `pack` options
-
-| Option | |
-|---|---|
-| `--app`, `--id` | required. `--id` names the tarball and folder (`[A-Za-z0-9._-]`, up to 64). |
-| `--next <dir>` / `--dir <dir>` / `--tarball <file>` | a Next.js project after `next build`, a ready folder with `server.js`, or a ready tarball |
-| `--version <n>` | must only go up; defaults to the current time in seconds |
-| `--expires-days <n>` | default 30; re-sign (re-run CI) before it passes |
-| `--activate-in <s>` | synchronized switch for several servers, see below |
-| `--no-skew` | for security fixes: old pages stop reaching the old code at once |
-| `--keyless` | sign with Sigstore using CI's identity; with `HOTPROD_SIGNING_KEY` set too, signs both ways |
-
-## Old pages after a swap
-
-Nothing reloads while someone is on a page. Build each release with its own `deploymentId`
-(`NEXT_DEPLOYMENT_ID=<id> next build`). Next.js sends it as `x-deployment-id` on client
-navigations and server actions, and for `HOTPROD_SKEW_MS` after a swap the proxy routes those from
-the previous build to the old server, which is still running. A form opened before a deploy and
-submitted after it reaches the code that rendered it. After the window, the next link click is a
-full page load of the new release. The previous release's `/_next/static` files are kept as well.
-
-The cost is two app servers in memory for that window. Anyone can send an old `x-deployment-id`,
-so for a security fix sign the release with `--no-skew`.
-
-## Several servers
-
-Each server polls and swaps on its own, so for a few seconds some run the new release and some
-the old, as in any rolling deploy: changes must work with both side by side. To narrow that,
-`pack --activate-in 120` signs an activation time into the release. Every server downloads,
-starts and health-checks it as soon as it sees it, but moves traffic only at that time. A server
-that rolls back does so alone.
-
-## Limits
-
-- Swaps app code only. A new Node version, OS packages or environment variables need a new image.
-- Native modules must be built for the servers' OS and CPU: build on the same platform.
-- Two app servers share the machine during a swap, its watch window and the skew window.
+Private repo? Add `HOTPROD_TOKEN` (read-only), and consider
+[signing with a key](docs/REFERENCE.md#signing-with-a-key), since keyless signing logs the repo
+name publicly.
 
 ## More
 
-- [SECURITY.md](SECURITY.md): threat model, what is and isn't protected, reporting.
-- [ARCHITECTURE.md](ARCHITECTURE.md): how the code is laid out and the rules it keeps.
-- [CONTRIBUTING.md](CONTRIBUTING.md): setup, tests, adding a source.
+- [Reference](docs/REFERENCE.md): how it works, other release hosts (S3, any static URL), all
+  settings, several servers, limits.
+- [SECURITY.md](SECURITY.md): threat model.
 
-Roadmap: KMS-held keys, fleet-wide rollback, error-rate
-checks during the watch window, GitLab and Bitbucket sources, a build-on-server mode.
-
-MIT licensed.
+Status: early (0.x), running one production app. MIT licensed.

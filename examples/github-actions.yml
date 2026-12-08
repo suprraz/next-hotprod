@@ -4,8 +4,8 @@
 # Servers trust this workflow by name, with no key to manage:
 #   HOTPROD_SIGSTORE_IDENTITY=https://github.com/<owner>/<repo>/.github/workflows/hotprod.yml@refs/heads/main
 # (and `npm i sigstore` next to next-hotprod). Signing records the repo and workflow names in
-# Sigstore's public logs; for a private repo, use a key instead: `npx next-hotprod keygen`, put
-# HOTPROD_SIGNING_KEY in a secret, pass it to the Sign step, and drop --keyless.
+# Sigstore's public logs; for a private repo, use a key instead: `npx next-hotprod keygen --github` (stores
+# HOTPROD_SIGNING_KEY as an Actions secret), pass it to the Sign step, and drop --keyless.
 # next.config: output: "standalone". Build on the same OS and CPU as your servers.
 name: hotprod release  # save as .github/workflows/hotprod.yml
 

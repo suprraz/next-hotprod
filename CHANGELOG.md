@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- Docs: a short README that leads with what you get and a keyless quick start; the full
+  reference moved to `docs/REFERENCE.md`.
+
 ## 0.2.0
 
 - **Breaking:** `keygen` needs a place for the signing key and never prints it unless asked:
