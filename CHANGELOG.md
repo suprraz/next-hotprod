@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - `HOTPROD_EVENTS_URL`: posts deploy events (live, failed and rolled back, refused, crashed; one post per server) to a
   webhook; Slack incoming-webhook URLs work as is. `webhookLogger` does the same from code.
