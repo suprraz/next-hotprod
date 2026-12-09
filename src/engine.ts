@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createProxy, type Proxy } from "./proxy.ts";
 import { portPool, startServer, type AppServer } from "./server.ts";
@@ -39,19 +38,18 @@ export interface EngineOptions {
   source: Source | null;
   /** Default 30 s. */
   pollMs?: number;
+  /**
+   * Check the source for the newest release before serving at boot. Default true. With false, an
+   * instance starts on the baked code (or the last good release on disk) and releases arrive only
+   * through polling.
+   */
+  pullOnBoot?: boolean;
   /** How long a new server may take to become healthy. Default 90 s. */
   readyMs?: number;
   /** How long a new server is watched, with the old one kept for rollback. Default 60 s. */
   watchMs?: number;
   /** How long old pages keep reaching the old server after a swap. 0 turns it off. Default 5 min. */
   skewMs?: number;
-  /**
-   * Skip the skew window (stop the old server right after the watch) when less than this share
-   * of memory is free with both servers running. 0 always keeps it. Default 0.25.
-   */
-  skewMinFree?: number;
-  /** Free and total memory in bytes (tests). Default: the process's (cgroup-aware) view. */
-  memory?: () => { free: number; total: number };
   /** How long an old server may take to finish in-flight requests. Default 5 min. */
   drainMs?: number;
   /** Path that answers < 400 when the app is up. Default "/". */
@@ -91,8 +89,6 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   const watchMs = o.watchMs ?? 60_000;
   const skewMs = o.skewMs ?? 300_000;
   const drainMs = o.drainMs ?? 300_000;
-  const skewMinFree = o.skewMinFree ?? 0.25;
-  const memory = o.memory ?? (() => ({ free: process.availableMemory(), total: process.constrainedMemory() || os.totalmem() }));
   const healthPath = o.healthPath ?? "/";
   const onFatal = o.onFatal ?? (() => process.exit(1));
 
@@ -250,7 +246,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     // 5. switch, keeping old pages on the old server (skew protection)
     route(next);
     const pinned =
-      skewMs > 0 && offer?.skew !== false && prev?.deploymentId && prev.deploymentId !== next.deploymentId && roomForSkew()
+      skewMs > 0 && offer?.skew !== false && prev?.deploymentId && prev.deploymentId !== next.deploymentId
         ? prev.deploymentId
         : undefined;
     if (pinned) proxy.pin(pinned, prev!.port);
@@ -276,18 +272,6 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     // 7. commit
     if (c.kind !== "baked") state.markGood(id);
     if (prev) void retireLater(prev, pinned);
-  }
-
-  /** Is there memory to keep the old server for the skew window? If not, it goes after the watch. */
-  function roomForSkew(): boolean {
-    if (skewMinFree <= 0) return true;
-    const { free, total } = memory();
-    if (!total || free / total >= skewMinFree) return true;
-    log("warn", "low memory: skipping skew protection, old server stops after the watch window", {
-      freeMb: Math.round(free / 2 ** 20),
-      totalMb: Math.round(total / 2 ** 20),
-    });
-    return false;
   }
 
   /** After the skew window and the drain, stop the old server and delete unused releases. */
@@ -336,7 +320,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
 
   // Boot: newest release, else the last good one, else the baked code. The public port opens only
   // once one of them is healthy, so even a plain TCP health check never sends traffic too early.
-  if (o.source) await check();
+  if (o.source && o.pullOnBoot !== false) await check();
   const good = state.good;
   if (!current && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js"))) {
     try {

@@ -58,7 +58,7 @@ export function trustFromEnv(env: Env = process.env): Trust {
  *   HOTPROD_ROOT         releases and state.json (default ~/.next-hotprod/<app>)
  *   HOTPROD_HEALTH_PATH  default "/"
  *   HOTPROD_POLL_MS, HOTPROD_WATCH_MS, HOTPROD_SKEW_MS, HOTPROD_DRAIN_MS, HOTPROD_MIN_VERSION
- *   HOTPROD_SKEW_MIN_FREE  percent of memory that must be free to keep the skew window (default 25)
+ *   HOTPROD_PULL_ON_BOOT   "false": start on the baked code; releases arrive only by polling (default "true")
  */
 export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
   return {
@@ -72,7 +72,7 @@ export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
     watchMs: num(env.HOTPROD_WATCH_MS),
     skewMs: num(env.HOTPROD_SKEW_MS),
     drainMs: num(env.HOTPROD_DRAIN_MS),
-    skewMinFree: pct(env.HOTPROD_SKEW_MIN_FREE),
+    pullOnBoot: bool(env.HOTPROD_PULL_ON_BOOT),
     minVersion: num(env.HOTPROD_MIN_VERSION),
   };
 }
@@ -84,9 +84,9 @@ export function num(v: string | undefined): number | undefined {
   return n;
 }
 
-function pct(v: string | undefined): number | undefined {
-  const n = num(v);
-  if (n === undefined) return undefined;
-  if (n < 0 || n > 100) throw new Error(`not a percentage: ${v}`);
-  return n / 100;
+function bool(v: string | undefined): boolean | undefined {
+  if (v === undefined || v === "") return undefined;
+  if (v === "true" || v === "1") return true;
+  if (v === "false" || v === "0") return false;
+  throw new Error(`not true or false: ${v}`);
 }

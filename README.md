@@ -40,9 +40,8 @@ name publicly.
   Not serverless (Vercel, Lambda), where there is no process to swap into.
 - **No persistent disk needed.** A new or replaced instance fetches the newest release before it
   takes traffic, so autoscaling never serves stale code. Your image stays the same; ship a new
-  one only for a Node or OS upgrade.
-- **Small instances.** Two servers run side by side only during a swap. When memory is tight,
-  hotprod stops the old one right after the new one proves healthy (about a minute).
+  one only for a Node or OS upgrade. Prefer images as your main path and hot releases for
+  emergencies? Set `HOTPROD_PULL_ON_BOOT=false`.
 - **Setup is the 3 steps above**: one config line, one workflow file, one start command.
 
 ## More
