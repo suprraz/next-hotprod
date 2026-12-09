@@ -15,7 +15,7 @@ function setup() {
 describe("deploy events webhook", () => {
   it("sends swaps, rollbacks and errors with a Slack-ready text, and still logs everything", async () => {
     const { posts, logs, log } = setup();
-    log("info", "release live", { release: "r1" }); // boot: not a deploy
+    log("info", "release live", { release: "r1", boot: true }); // boot: not a deploy
     log("info", "release ready; waiting for its activation time", { release: "r2" });
     log("info", "release live", { release: "r2", previous: "r1" });
     log("error", "new release failed after going live; rolling back", { release: "r2", previous: "r1" });
@@ -29,8 +29,37 @@ describe("deploy events webhook", () => {
 
   it("sends a repeated event for the same release once, not every poll", async () => {
     const { posts, log } = setup();
-    for (let i = 0; i < 5; i++) log("error", "release check failed; still serving the previous one", { release: "r1" });
+    for (let i = 0; i < 5; i++) log("error", "release check failed; still serving the previous one", { release: "r1", err: "r2: HTTP 500" });
+    log("error", "release check failed; still serving the previous one", { release: "r1", err: "r3: HTTP 500" });
     await new Promise((r) => setTimeout(r, 0));
-    expect(posts).toHaveLength(1);
+    expect(posts).toHaveLength(2);
+  });
+
+  it("sends every rollback, even to the same release within the hour", async () => {
+    const { posts, log } = setup();
+    log("info", "rolled back", { release: "r1" });
+    log("info", "rolled back", { release: "r1" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(posts).toHaveLength(2);
+  });
+
+  it("cuts URLs at the query string and keeps its own fields", async () => {
+    const { posts, log } = setup();
+    log("error", "release check failed; still serving the previous one", {
+      err: "GET https://b.s3.amazonaws.com/x/release.json?X-Amz-Signature=secret: HTTP 403",
+      text: "overwritten?",
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(JSON.stringify(posts[0])).not.toContain("secret");
+    expect(posts[0].text).toMatch(/^🔴 demo: release check failed/);
+  });
+
+  it("warns when the webhook answers with an error status", async () => {
+    const logs: string[] = [];
+    const post = (async () => new Response("no", { status: 404 })) as typeof fetch;
+    const log = webhookLogger("https://hooks.example/x", "demo", (_l, msg) => logs.push(msg), post);
+    log("info", "rolled back", { release: "r1" });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logs).toContain("could not send event to HOTPROD_EVENTS_URL");
   });
 });

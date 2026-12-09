@@ -4,8 +4,10 @@
 
 - `HOTPROD_EVENTS_URL`: posts deploy events (live, failed and rolled back, refused, crashed) to a
   webhook; Slack incoming-webhook URLs work as is. `webhookLogger` does the same from code.
-- `HOTPROD_PULL_ON_BOOT` (default `true`): set `false` to start new instances on their baked code
-  instead of fetching the newest release first, e.g. when hot releases are for emergencies only.
+- `HOTPROD_PULL_ON_BOOT` (default `true`): set `false` for image first: new instances start on
+  their baked code and apply only releases signed after they started, e.g. when hot releases are
+  for emergencies only.
+- Removed `HOTPROD_SKEW_MIN_FREE` (staged as 0.3.0, never released); setting it logs a warning.
 - The public port opens only once the first server is healthy (it used to answer 503 while
   booting), so orchestrators with plain TCP health checks never route to an instance too early.
 - Docs: where it runs (any long-running Node host, ephemeral disks included), how a fresh

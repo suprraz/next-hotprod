@@ -60,9 +60,15 @@ export function trustFromEnv(env: Env = process.env): Trust {
  *   HOTPROD_HEALTH_PATH  default "/"
  *   HOTPROD_POLL_MS, HOTPROD_WATCH_MS, HOTPROD_SKEW_MS, HOTPROD_DRAIN_MS, HOTPROD_MIN_VERSION
  *   HOTPROD_EVENTS_URL     webhook for deploy events (Slack incoming-webhook URLs work as is)
- *   HOTPROD_PULL_ON_BOOT   "false": start on the baked code; releases arrive only by polling (default "true")
+ *   HOTPROD_PULL_ON_BOOT   "false": image first: start on the baked code, apply only releases signed after boot
  */
 export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
+  if (env.HOTPROD_SKEW_MIN_FREE) {
+    console.warn("HOTPROD_SKEW_MIN_FREE is no longer supported and is ignored; set HOTPROD_SKEW_MS=0 to turn the skew window off");
+  }
+  if (env.HOTPROD_EVENTS_URL && !/^https?:\/\//.test(env.HOTPROD_EVENTS_URL)) {
+    throw new Error("HOTPROD_EVENTS_URL must be an http(s) URL");
+  }
   return {
     port: num(env.PORT) ?? 3000,
     bakedDir: env.HOTPROD_BAKED_DIR || process.cwd(),

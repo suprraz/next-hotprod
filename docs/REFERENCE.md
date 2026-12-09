@@ -48,15 +48,15 @@ At boot the server checks the source first and opens its port only once the newe
 healthy, so a new instance never takes traffic on stale code, even behind a plain TCP health check. Only if the source can't be reached
 does it start the baked app, and it moves to the newest release on the next poll.
 
-`HOTPROD_PULL_ON_BOOT=false` skips that first check: instances start on the code in their image,
-for teams that ship images normally and keep hot releases for emergencies. To make an image
-ignore releases older than itself, also set `HOTPROD_MIN_VERSION` to its build time.
+`HOTPROD_PULL_ON_BOOT=false` is image first, for teams that ship images normally and keep hot
+releases for emergencies: instances start on the code in their image, and apply only releases
+signed after they started. A new image is never replaced by an older hot release.
 
 **Ephemeral disks** (App Runner, Fargate without a volume, autoscaled VMs): each instance downloads
 the newest release when it starts. What a persistent `HOTPROD_ROOT` adds is replay protection
 across restarts: without it, someone who controls your release source could serve an older,
 still unexpired signed release to a fresh instance. Set `HOTPROD_MIN_VERSION` when you build the
-image (e.g. to the build time) to bound that.
+image, to its build time in Unix seconds (`date +%s`), to bound that.
 
 The folder the server started from is the floor: if no release can run, that does. After a
 restart the server runs the last release that passed its watch window.
@@ -134,8 +134,8 @@ releases but cannot make a server run its code. New sources are small; see
 | `HOTPROD_WATCH_MS` | `60000` | how long a new release is watched before it counts as good |
 | `HOTPROD_SKEW_MS` | `300000` | how long old pages keep reaching the old server; `0` = off |
 | `HOTPROD_DRAIN_MS` | `300000` | how long in-flight requests may take to finish on the old server |
-| `HOTPROD_EVENTS_URL` | | webhook for deploy events: a release went live, failed and rolled back, was refused, or a server crashed. Posts JSON with a `text` field, so a Slack incoming-webhook URL works as is. The same event for the same release is sent once an hour at most |
-| `HOTPROD_PULL_ON_BOOT` | `true` | `false`: a new instance starts on its baked code instead of fetching the newest release first; releases still arrive by polling |
+| `HOTPROD_EVENTS_URL` | | webhook for deploy events: a release went live, failed and rolled back, was refused, or a server crashed. Posts JSON with a `text` field, so a Slack incoming-webhook URL works as is. Swaps and rollbacks are always sent; a repeating error once an hour. URLs are cut at the query string |
+| `HOTPROD_PULL_ON_BOOT` | `true` | `false`: image first. A new instance starts on its baked code and applies only releases signed after it started |
 | `HOTPROD_MIN_VERSION` | `0` | refuse anything older, even with no `state.json` |
 
 Logs are one JSON object per line on stdout (`"src":"hotprod"`).

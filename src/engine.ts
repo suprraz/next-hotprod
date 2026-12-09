@@ -39,9 +39,9 @@ export interface EngineOptions {
   /** Default 30 s. */
   pollMs?: number;
   /**
-   * Check the source for the newest release before serving at boot. Default true. With false, an
-   * instance starts on the baked code (or the last good release on disk) and releases arrive only
-   * through polling.
+   * Check the source for the newest release before serving at boot. Default true. With false
+   * (image first), an instance starts on its baked code and applies only releases signed after it
+   * started, so a new image is never replaced by an older hot release.
    */
   pullOnBoot?: boolean;
   /** How long a new server may take to become healthy. Default 90 s. */
@@ -92,7 +92,9 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   const healthPath = o.healthPath ?? "/";
   const onFatal = o.onFatal ?? (() => process.exit(1));
 
-  const state = loadState(o.releaseRoot, o.minVersion);
+  // Image first: releases signed before this instance started are older than its image, so ignore them.
+  const imageFirst = o.pullOnBoot === false;
+  const state = loadState(o.releaseRoot, Math.max(o.minVersion ?? 0, imageFirst ? Math.floor(Date.now() / 1000) : 0));
   const proxy = createProxy();
   const takePort = portPool(o.port);
   const live = new Set<AppServer>();
@@ -250,7 +252,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
         ? prev.deploymentId
         : undefined;
     if (pinned) proxy.pin(pinned, prev!.port);
-    log("info", "release live", { release: id, previous: prev?.id, ms: Date.now() - t0 });
+    log("info", "release live", { release: id, previous: prev?.id, ms: Date.now() - t0, boot: !booted });
 
     // 6. watch
     const ok = await watch(next);
@@ -320,9 +322,9 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
 
   // Boot: newest release, else the last good one, else the baked code. The public port opens only
   // once one of them is healthy, so even a plain TCP health check never sends traffic too early.
-  if (o.source && o.pullOnBoot !== false) await check();
+  if (o.source && !imageFirst) await check();
   const good = state.good;
-  if (!current && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js"))) {
+  if (!current && !imageFirst && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js"))) {
     try {
       await swapTo({ kind: "last-good", id: good });
     } catch (e) {

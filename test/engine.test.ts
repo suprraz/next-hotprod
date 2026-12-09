@@ -162,13 +162,17 @@ describe("engine", () => {
     expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r2");
   });
 
-  it("with pull-on-boot off, a fresh instance starts on the baked code and pulls on the next poll", async () => {
+  it("image first (pull-on-boot off): starts on the baked code and ignores releases signed before boot", async () => {
     const ch = channel();
-    await ch.publish("r1", 1);
-    const { engine, port } = await boot(ch, tmpdir(), 0, "ok", false);
+    await ch.publish("r1", Math.floor(Date.now() / 1000) - 60);
+    const root = tmpdir();
+    const { engine, port } = await boot(ch, root, 0, "ok", false);
     expect((await get(port)).body).toBe("baked");
     await engine.check();
-    expect((await get(port)).body).toBe("r1");
+    expect((await get(port)).body).toBe("baked");
+    await ch.publish("r2", Math.floor(Date.now() / 1000) + 5);
+    await engine.check();
+    expect((await get(port)).body).toBe("r2");
   });
 
   it("a fresh instance with no saved state serves the newest release first, never the baked code", async () => {

@@ -2,38 +2,61 @@ import os from "node:os";
 import type { Logger } from "./engine.ts";
 
 /**
- * Deploy events to a webhook, like the deployment events App Runner and ECS emit: a release went
- * live, failed and rolled back, was refused, or a server crashed. Sends JSON with a `text` field, so
- * a Slack (or Discord `/slack`) incoming-webhook URL works as is. Fire and forget: a slow or failing
- * webhook never delays a swap. The same event for the same release is sent at most once an hour,
- * so a source that stays down doesn't post every poll.
+ * Deploy events to a webhook, like the deployment events App Runner and ECS emit. Sends JSON with
+ * a `text` field, so a Slack (or Discord `/slack`) incoming-webhook URL works as is. Fire and
+ * forget: a slow or failing webhook never delays a swap.
+ *
+ * Swaps and rollbacks are always sent. Errors that repeat (a source that stays down) are sent once
+ * an hour per distinct error. URLs in error text are cut at the query string, so a presigned or
+ * tokenized source URL never reaches the webhook.
  */
+const ALWAYS = new Set(["release live", "rolled back", "new release failed after going live; rolling back"]);
+const REPEATING = new Set([
+  "server exited",
+  "restart failed, falling back to baked code",
+  "no server could start",
+  "release check failed; still serving the previous one",
+  "last good release failed to start",
+]);
+const HOUR = 3_600_000;
+
+const redact = (v: unknown) => (typeof v === "string" ? v.replace(/(https?:\/\/[^\s?#]+)[?#]\S*/g, "$1?…") : v);
+
 export function webhookLogger(url: string, app: string, next: Logger, post: typeof fetch = fetch): Logger {
   const sent = new Map<string, number>();
   const host = os.hostname();
   return (level, msg, extra = {}) => {
     next(level, msg, extra);
+    if (msg === "release live" && extra.boot) return; // an instance starting is not a deploy
+    if (!ALWAYS.has(msg) && !REPEATING.has(msg)) return;
     const release = typeof extra.release === "string" ? extra.release : undefined;
-    const boot = msg === "release live" && extra.previous === undefined;
-    if (level === "info" && (msg !== "release live" || boot) && msg !== "rolled back") return;
-    const key = `${msg}\0${release ?? ""}`;
-    const now = Date.now();
-    if ((sent.get(key) ?? 0) > now - 3_600_000) return;
-    sent.set(key, now);
+    const err = redact(extra.err);
+    if (REPEATING.has(msg)) {
+      const now = Date.now();
+      for (const [k, t] of sent) if (t <= now - HOUR) sent.delete(k);
+      const key = `${msg}\0${release ?? ""}\0${String(err ?? "")}`;
+      if (sent.has(key)) return;
+      sent.set(key, now);
+    }
     const icon = level === "error" ? "🔴" : level === "warn" ? "🟡" : "🟢";
+    const details = Object.fromEntries(Object.entries(extra).map(([k, v]) => [k, redact(v)]));
     const body = {
-      text: `${icon} ${app}${release ? ` ${release}` : ""}: ${msg} (${host})`,
+      details,
+      text: `${icon} ${app}${release ? ` ${release}` : ""}: ${msg}${err ? ` (${err})` : ""} [${host}]`,
       app,
       host,
       level,
       event: msg,
-      ...extra,
     };
     void post(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
-    }).catch(() => next("warn", "could not send event to HOTPROD_EVENTS_URL", {}));
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      })
+      .catch((e) => next("warn", "could not send event to HOTPROD_EVENTS_URL", { err: String(e) }));
   };
 }
