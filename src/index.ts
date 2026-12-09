@@ -7,3 +7,4 @@ export { createProxy, type Proxy } from "./proxy.ts";
 export * from "./sources/index.ts";
 export * from "./trust/index.ts";
 export { loadState, type SavedState, type State } from "./state.ts";
+export { webhookLogger } from "./events.ts";

@@ -80,7 +80,7 @@ type Candidate =
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
-const jsonLog: Logger = (level, msg, extra = {}) => console.log(JSON.stringify({ level, src: "hotprod", msg, ...extra }));
+export const jsonLog: Logger = (level, msg, extra = {}) => console.log(JSON.stringify({ level, src: "hotprod", msg, ...extra }));
 
 export async function startEngine(o: EngineOptions): Promise<Engine> {
   const log = o.log ?? jsonLog;

@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
-import type { EngineOptions } from "./engine.ts";
+import { jsonLog, type EngineOptions } from "./engine.ts";
+import { webhookLogger } from "./events.ts";
 import { parsePublicKeys } from "./manifest.ts";
 import { anyTrust, keyTrust, sigstoreTrust, type Trust } from "./trust/index.ts";
 import { folderSource, githubSource, urlSource, type Source } from "./sources/index.ts";
@@ -58,6 +59,7 @@ export function trustFromEnv(env: Env = process.env): Trust {
  *   HOTPROD_ROOT         releases and state.json (default ~/.next-hotprod/<app>)
  *   HOTPROD_HEALTH_PATH  default "/"
  *   HOTPROD_POLL_MS, HOTPROD_WATCH_MS, HOTPROD_SKEW_MS, HOTPROD_DRAIN_MS, HOTPROD_MIN_VERSION
+ *   HOTPROD_EVENTS_URL     webhook for deploy events (Slack incoming-webhook URLs work as is)
  *   HOTPROD_PULL_ON_BOOT   "false": start on the baked code; releases arrive only by polling (default "true")
  */
 export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
@@ -73,6 +75,7 @@ export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
     skewMs: num(env.HOTPROD_SKEW_MS),
     drainMs: num(env.HOTPROD_DRAIN_MS),
     pullOnBoot: bool(env.HOTPROD_PULL_ON_BOOT),
+    log: env.HOTPROD_EVENTS_URL ? webhookLogger(env.HOTPROD_EVENTS_URL, env.HOTPROD_APP || "app", jsonLog) : undefined,
     minVersion: num(env.HOTPROD_MIN_VERSION),
   };
 }

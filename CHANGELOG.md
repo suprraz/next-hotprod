@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `HOTPROD_EVENTS_URL`: posts deploy events (live, failed and rolled back, refused, crashed) to a
+  webhook; Slack incoming-webhook URLs work as is. `webhookLogger` does the same from code.
 - `HOTPROD_PULL_ON_BOOT` (default `true`): set `false` to start new instances on their baked code
   instead of fetching the newest release first, e.g. when hot releases are for emergencies only.
 - The public port opens only once the first server is healthy (it used to answer 503 while

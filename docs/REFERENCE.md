@@ -134,6 +134,7 @@ releases but cannot make a server run its code. New sources are small; see
 | `HOTPROD_WATCH_MS` | `60000` | how long a new release is watched before it counts as good |
 | `HOTPROD_SKEW_MS` | `300000` | how long old pages keep reaching the old server; `0` = off |
 | `HOTPROD_DRAIN_MS` | `300000` | how long in-flight requests may take to finish on the old server |
+| `HOTPROD_EVENTS_URL` | | webhook for deploy events: a release went live, failed and rolled back, was refused, or a server crashed. Posts JSON with a `text` field, so a Slack incoming-webhook URL works as is. The same event for the same release is sent once an hour at most |
 | `HOTPROD_PULL_ON_BOOT` | `true` | `false`: a new instance starts on its baked code instead of fetching the newest release first; releases still arrive by polling |
 | `HOTPROD_MIN_VERSION` | `0` | refuse anything older, even with no `state.json` |
 
