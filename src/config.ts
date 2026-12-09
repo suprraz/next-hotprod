@@ -12,7 +12,8 @@ import { folderSource, githubSource, urlSource, type Source } from "./sources/in
 type Env = Record<string, string | undefined>;
 
 /**
- * The signed source the environment describes, or null when HOTPROD_SOURCE is unset.
+ * The signed source the environment describes, or null when HOTPROD_SOURCE is unset or
+ * HOTPROD_HOT_DEPLOYS=off (the switch: run the app in the image, fetch nothing).
  *   HOTPROD_SOURCE       github:owner/repo | https://host/path/ | /local/folder
  *   HOTPROD_APP          app name releases must be signed for
  *   who may sign         see trustFromEnv
@@ -21,7 +22,7 @@ type Env = Record<string, string | undefined>;
  */
 export function sourceFromEnv(env: Env = process.env): Source | null {
   const spec = env.HOTPROD_SOURCE;
-  if (!spec) return null;
+  if (!spec || bool(env.HOTPROD_HOT_DEPLOYS) === false) return null;
   const app = env.HOTPROD_APP;
   if (!app) throw new Error("HOTPROD_APP is required with HOTPROD_SOURCE");
   const trust = { app, trust: trustFromEnv(env) };
@@ -60,7 +61,6 @@ export function trustFromEnv(env: Env = process.env): Trust {
  *   HOTPROD_HEALTH_PATH  default "/"
  *   HOTPROD_POLL_MS, HOTPROD_WATCH_MS, HOTPROD_SKEW_MS, HOTPROD_DRAIN_MS, HOTPROD_MIN_VERSION
  *   HOTPROD_EVENTS_URL     webhook for deploy events (Slack incoming-webhook URLs work as is)
- *   HOTPROD_PULL_ON_BOOT   "false": image first: start on the baked code, apply only releases signed after boot
  */
 export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
   if (env.HOTPROD_SKEW_MIN_FREE) {
@@ -80,7 +80,6 @@ export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
     watchMs: num(env.HOTPROD_WATCH_MS),
     skewMs: num(env.HOTPROD_SKEW_MS),
     drainMs: num(env.HOTPROD_DRAIN_MS),
-    pullOnBoot: bool(env.HOTPROD_PULL_ON_BOOT),
     log: env.HOTPROD_EVENTS_URL ? webhookLogger(env.HOTPROD_EVENTS_URL, env.HOTPROD_APP || "app", jsonLog) : undefined,
     minVersion: num(env.HOTPROD_MIN_VERSION),
   };
@@ -95,7 +94,7 @@ export function num(v: string | undefined): number | undefined {
 
 function bool(v: string | undefined): boolean | undefined {
   if (v === undefined || v === "") return undefined;
-  if (v === "true" || v === "1") return true;
-  if (v === "false" || v === "0") return false;
+  if (["true", "1", "on"].includes(v)) return true;
+  if (["false", "0", "off"].includes(v)) return false;
   throw new Error(`not true or false: ${v}`);
 }

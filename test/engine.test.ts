@@ -27,7 +27,7 @@ function channel() {
   };
 }
 
-async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0, bakedMode: Mode = "ok", pullOnBoot?: boolean) {
+async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0, bakedMode: Mode = "ok") {
   const baked = tmpdir();
   fakeApp(baked, "baked", bakedMode);
   const port = freePort();
@@ -44,7 +44,6 @@ async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0,
     drainMs: 1_000,
     readyMs: 5_000,
     skewMs,
-    pullOnBoot,
     log: (_l, msg, extra) => logs.push(`${msg} ${JSON.stringify(extra ?? {})}`),
     onFatal: () => logs.push("FATAL"),
   });
@@ -162,25 +161,28 @@ describe("engine", () => {
     expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r2");
   });
 
-  it("image first (pull-on-boot off): starts on the baked code and ignores releases signed before boot", async () => {
-    const ch = channel();
-    await ch.publish("r1", Math.floor(Date.now() / 1000) - 60);
-    const root = tmpdir();
-    const { engine, port } = await boot(ch, root, 0, "ok", false);
-    expect((await get(port)).body).toBe("baked");
-    await engine.check();
-    expect((await get(port)).body).toBe("baked");
-    await ch.publish("r2", Math.floor(Date.now() / 1000) + 5);
-    await engine.check();
-    expect((await get(port)).body).toBe("r2");
-  });
-
   it("a fresh instance with no saved state serves the newest release first, never the baked code", async () => {
     const ch = channel();
     await ch.publish("r1", 1);
     const { port, logs } = await boot(ch);
     expect((await get(port)).body).toBe("r1");
     expect(logs.filter((l) => l.startsWith("release live")).map((l) => JSON.parse(l.slice(13)).release)).toEqual(["r1"]);
+  });
+
+  it("with hot deploys off, serves the image's code even if a release is on disk", async () => {
+    const ch = channel();
+    await ch.publish("r1", 1);
+    const root = tmpdir();
+    const first = await boot(ch, root);
+    expect((await get(first.port)).body).toBe("r1");
+    await first.engine.stop();
+    engines.splice(engines.indexOf(first.engine), 1);
+    const baked = tmpdir();
+    fakeApp(baked, "baked");
+    const port = freePort();
+    const engine = await startEngine({ port, host: "127.0.0.1", bakedDir: baked, bakedId: "baked", releaseRoot: root, source: null, watchMs: 500, readyMs: 5_000, log: () => {} });
+    engines.push(engine);
+    expect((await get(port)).body).toBe("baked");
   });
 
   it("a release signed --no-skew cuts old pages off the previous release at once", async () => {

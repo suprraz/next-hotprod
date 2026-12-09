@@ -42,8 +42,9 @@ name publicly.
   Not serverless (Vercel, Lambda), where there is no process to swap into.
 - **No persistent disk needed.** A new or replaced instance fetches the newest release before it
   takes traffic, so autoscaling never serves stale code. Your image stays the same; ship a new
-  one only for a Node or OS upgrade. Prefer images as your main path and hot releases for
-  emergencies? Set `HOTPROD_PULL_ON_BOOT=false`.
+  one only for a Node or OS upgrade.
+- **Off switch.** `HOTPROD_HOT_DEPLOYS=off` turns hot deploys off: the server runs the app in its
+  image and fetches nothing. Remove it to turn them back on.
 - **Setup is the 3 steps above**: one config line, one workflow file, one start command.
 
 ## More

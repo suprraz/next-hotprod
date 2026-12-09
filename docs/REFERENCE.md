@@ -48,10 +48,6 @@ At boot the server checks the source first and opens its port only once the newe
 healthy, so a new instance never takes traffic on stale code, even behind a plain TCP health check. Only if the source can't be reached
 does it start the baked app, and it moves to the newest release on the next poll.
 
-`HOTPROD_PULL_ON_BOOT=false` is image first, for teams that ship images normally and keep hot
-releases for emergencies: instances start on the code in their image, and apply only releases
-signed after they started. A new image is never replaced by an older hot release.
-
 **Ephemeral disks** (App Runner, Fargate without a volume, autoscaled VMs): each instance downloads
 the newest release when it starts. What a persistent `HOTPROD_ROOT` adds is replay protection
 across restarts: without it, someone who controls your release source could serve an older,
@@ -135,7 +131,7 @@ releases but cannot make a server run its code. New sources are small; see
 | `HOTPROD_SKEW_MS` | `300000` | how long old pages keep reaching the old server; `0` = off |
 | `HOTPROD_DRAIN_MS` | `300000` | how long in-flight requests may take to finish on the old server |
 | `HOTPROD_EVENTS_URL` | | webhook for deploy events: a release went live, failed and rolled back, was refused, or a server crashed. Posts JSON with a `text` field, so a Slack incoming-webhook URL works as is. Swaps and rollbacks are always sent; a repeating error once an hour. URLs are cut at the query string |
-| `HOTPROD_PULL_ON_BOOT` | `true` | `false`: image first. A new instance starts on its baked code and applies only releases signed after it started |
+| `HOTPROD_HOT_DEPLOYS` | `on` | `off`: the switch. Run exactly the app in the image (not a release left on disk) and fetch nothing, with the other settings left in place. Takes effect on restart |
 | `HOTPROD_MIN_VERSION` | `0` | refuse anything older, even with no `state.json` |
 
 Logs are one JSON object per line on stdout (`"src":"hotprod"`).

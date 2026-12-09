@@ -6,7 +6,8 @@ const key = generateKeyPair().publicKey;
 const base = { HOTPROD_APP: "demo", HOTPROD_PUBLIC_KEYS: key };
 
 describe("configuration from the environment", () => {
-  it("runs the baked app only when HOTPROD_SOURCE is unset", () => {
+  it("runs the baked app only when HOTPROD_SOURCE is unset or hot deploys are off", () => {
+    expect(sourceFromEnv({ HOTPROD_SOURCE: "/tmp/x", HOTPROD_APP: "a", HOTPROD_HOT_DEPLOYS: "off" })).toBeNull();
     expect(sourceFromEnv({})).toBeNull();
   });
 
