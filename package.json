@@ -1,6 +1,6 @@
 {
   "name": "next-hotprod",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Signed, pull-based hot swaps for self-hosted Next.js: no new container, no upload endpoint, automatic rollback.",
   "keywords": [
     "nextjs",

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- Low memory: when less than `HOTPROD_SKEW_MIN_FREE` (default 25%) of memory is free with both
+  servers up, the old server stops right after the watch window instead of staying up for the
+  5-minute skew window.
+- The public port opens only once the first server is healthy (it used to answer 503 while
+  booting), so orchestrators with plain TCP health checks never route to an instance too early.
+- Docs: where it runs (any long-running Node host, ephemeral disks included), how a fresh
+  instance boots straight into the newest release, and replay protection without a persistent disk.
+
 ## 0.2.1
 
 - Docs: a short README that leads with what you get and a keyless quick start; the full

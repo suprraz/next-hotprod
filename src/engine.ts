@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createProxy, type Proxy } from "./proxy.ts";
 import { portPool, startServer, type AppServer } from "./server.ts";
@@ -32,7 +33,7 @@ export interface EngineOptions {
   /** The app to run when there is no release: a Next.js standalone folder. */
   bakedDir: string;
   bakedId: string;
-  /** Unpacked releases and state.json live here. Keep it on a persistent disk. */
+  /** Unpacked releases and state.json. Ephemeral works; a persistent disk keeps replay protection across restarts. */
   releaseRoot: string;
   /** Where releases come from; null runs the baked app only. */
   source: Source | null;
@@ -44,6 +45,13 @@ export interface EngineOptions {
   watchMs?: number;
   /** How long old pages keep reaching the old server after a swap. 0 turns it off. Default 5 min. */
   skewMs?: number;
+  /**
+   * Skip the skew window (stop the old server right after the watch) when less than this share
+   * of memory is free with both servers running. 0 always keeps it. Default 0.25.
+   */
+  skewMinFree?: number;
+  /** Free and total memory in bytes (tests). Default: the process's (cgroup-aware) view. */
+  memory?: () => { free: number; total: number };
   /** How long an old server may take to finish in-flight requests. Default 5 min. */
   drainMs?: number;
   /** Path that answers < 400 when the app is up. Default "/". */
@@ -83,6 +91,8 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   const watchMs = o.watchMs ?? 60_000;
   const skewMs = o.skewMs ?? 300_000;
   const drainMs = o.drainMs ?? 300_000;
+  const skewMinFree = o.skewMinFree ?? 0.25;
+  const memory = o.memory ?? (() => ({ free: process.availableMemory(), total: process.constrainedMemory() || os.totalmem() }));
   const healthPath = o.healthPath ?? "/";
   const onFatal = o.onFatal ?? (() => process.exit(1));
 
@@ -240,7 +250,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     // 5. switch, keeping old pages on the old server (skew protection)
     route(next);
     const pinned =
-      skewMs > 0 && offer?.skew !== false && prev?.deploymentId && prev.deploymentId !== next.deploymentId
+      skewMs > 0 && offer?.skew !== false && prev?.deploymentId && prev.deploymentId !== next.deploymentId && roomForSkew()
         ? prev.deploymentId
         : undefined;
     if (pinned) proxy.pin(pinned, prev!.port);
@@ -266,6 +276,18 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     // 7. commit
     if (c.kind !== "baked") state.markGood(id);
     if (prev) void retireLater(prev, pinned);
+  }
+
+  /** Is there memory to keep the old server for the skew window? If not, it goes after the watch. */
+  function roomForSkew(): boolean {
+    if (skewMinFree <= 0) return true;
+    const { free, total } = memory();
+    if (!total || free / total >= skewMinFree) return true;
+    log("warn", "low memory: skipping skew protection, old server stops after the watch window", {
+      freeMb: Math.round(free / 2 ** 20),
+      totalMb: Math.round(total / 2 ** 20),
+    });
+    return false;
   }
 
   /** After the skew window and the drain, stop the old server and delete unused releases. */
@@ -312,8 +334,8 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     await Promise.all([...live].map(retire));
   }
 
-  // Boot: newest release, else the last good one, else the baked code.
-  await new Promise<void>((resolve) => proxy.server.listen(o.port, o.host ?? "0.0.0.0", resolve));
+  // Boot: newest release, else the last good one, else the baked code. The public port opens only
+  // once one of them is healthy, so even a plain TCP health check never sends traffic too early.
   if (o.source) await check();
   const good = state.good;
   if (!current && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js"))) {
@@ -330,6 +352,18 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
       await stop();
       throw e;
     }
+  }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      proxy.server.once("error", reject);
+      proxy.server.listen(o.port, o.host ?? "0.0.0.0", () => {
+        proxy.server.off("error", reject);
+        resolve();
+      });
+    });
+  } catch (e) {
+    await stop();
+    throw e;
   }
   booted = true;
 

@@ -27,7 +27,7 @@ function channel() {
   };
 }
 
-async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0, bakedMode: Mode = "ok") {
+async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0, bakedMode: Mode = "ok", freeShare = 1) {
   const baked = tmpdir();
   fakeApp(baked, "baked", bakedMode);
   const port = freePort();
@@ -44,6 +44,7 @@ async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0,
     drainMs: 1_000,
     readyMs: 5_000,
     skewMs,
+    memory: () => ({ free: freeShare * 1e9, total: 1e9 }),
     log: (_l, msg, extra) => logs.push(`${msg} ${JSON.stringify(extra ?? {})}`),
     onFatal: () => logs.push("FATAL"),
   });
@@ -159,6 +160,24 @@ describe("engine", () => {
     expect((await get(port, "/", { "x-deployment-id": "r2" })).body).toBe("r2");
     await new Promise((r) => setTimeout(r, 1_500));
     expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r2");
+  });
+
+  it("low memory: skips the skew window so two servers don't stay up for minutes", async () => {
+    const ch = channel();
+    await ch.publish("r1", 1);
+    const { engine, port, logs } = await boot(ch, tmpdir(), 60_000, "ok", 0.1);
+    await ch.publish("r2", 2);
+    await engine.check();
+    expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r2");
+    expect(logs.some((l) => l.startsWith("low memory"))).toBe(true);
+  });
+
+  it("a fresh instance with no saved state serves the newest release first, never the baked code", async () => {
+    const ch = channel();
+    await ch.publish("r1", 1);
+    const { port, logs } = await boot(ch);
+    expect((await get(port)).body).toBe("r1");
+    expect(logs.filter((l) => l.startsWith("release live")).map((l) => JSON.parse(l.slice(13)).release)).toEqual(["r1"]);
   });
 
   it("a release signed --no-skew cuts old pages off the previous release at once", async () => {

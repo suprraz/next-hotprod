@@ -44,6 +44,16 @@ server next-hotprod run          proxy on PORT, your app on a private port behin
                                  drain the old app and stop it
 ```
 
+At boot the server checks the source first and opens its port only once the newest release is
+healthy, so a new instance never takes traffic on stale code, even behind a plain TCP health check. Only if the source can't be reached
+does it start the baked app, and it moves to the newest release on the next poll.
+
+**Ephemeral disks** (App Runner, Fargate without a volume, autoscaled VMs): each instance downloads
+the newest release when it starts. What a persistent `HOTPROD_ROOT` adds is replay protection
+across restarts: without it, someone who controls your release source could serve an older,
+still unexpired signed release to a fresh instance. Set `HOTPROD_MIN_VERSION` when you build the
+image (e.g. to the build time) to bound that.
+
 The folder the server started from is the floor: if no release can run, that does. After a
 restart the server runs the last release that passed its watch window.
 
@@ -114,12 +124,13 @@ releases but cannot make a server run its code. New sources are small; see
 | `PORT` | `3000` | public port; app servers use the next 99 ports |
 | `HOTPROD_BAKED_DIR` | current folder | the app to run when there is no release |
 | `HOTPROD_BAKED_ID` | `baked` | its release id in logs |
-| `HOTPROD_ROOT` | `~/.next-hotprod/<app>` | unpacked releases and `state.json`. **Keep it on a persistent disk**: it holds the replay protection. |
+| `HOTPROD_ROOT` | `~/.next-hotprod/<app>` | unpacked releases and `state.json`. Ephemeral is fine (a fresh instance fetches the newest release before serving); a persistent disk also keeps the replay protection across restarts (see How it works). |
 | `HOTPROD_HEALTH_PATH` | `/` | answers below 400 when the app is up |
 | `HOTPROD_POLL_MS` | `30000` | how often to check for a release |
 | `HOTPROD_WATCH_MS` | `60000` | how long a new release is watched before it counts as good |
 | `HOTPROD_SKEW_MS` | `300000` | how long old pages keep reaching the old server; `0` = off |
 | `HOTPROD_DRAIN_MS` | `300000` | how long in-flight requests may take to finish on the old server |
+| `HOTPROD_SKEW_MIN_FREE` | `25` | percent of memory that must be free, with both servers up, to keep the skew window; below it the old server stops after the watch. `0` = always keep it |
 | `HOTPROD_MIN_VERSION` | `0` | refuse anything older, even with no `state.json` |
 
 Logs are one JSON object per line on stdout (`"src":"hotprod"`).
@@ -160,5 +171,6 @@ that rolls back does so alone.
 
 - Swaps app code only. A new Node version, OS packages or environment variables need a new image.
 - Native modules must be built for the servers' OS and CPU: build on the same platform.
-- Two app servers share the machine during a swap, its watch window and the skew window.
+- Two app servers share the machine during a swap and its watch window (a minute by default),
+  and during the skew window (5 minutes) when at least `HOTPROD_SKEW_MIN_FREE` of memory is free.
 

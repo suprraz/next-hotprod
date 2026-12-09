@@ -34,6 +34,17 @@ Private repo? Add `HOTPROD_TOKEN` (read-only), and consider
 [signing with a key](docs/REFERENCE.md#signing-with-a-key), since keyless signing logs the repo
 name publicly.
 
+## Will it fit my setup?
+
+- **Any host that runs a Node process**: a VM, Docker, ECS, App Runner, Fly, Railway, Kubernetes.
+  Not serverless (Vercel, Lambda), where there is no process to swap into.
+- **No persistent disk needed.** A new or replaced instance fetches the newest release before it
+  takes traffic, so autoscaling never serves stale code. Your image stays the same; ship a new
+  one only for a Node or OS upgrade.
+- **Small instances.** Two servers run side by side only during a swap. When memory is tight,
+  hotprod stops the old one right after the new one proves healthy (about a minute).
+- **Setup is the 3 steps above**: one config line, one workflow file, one start command.
+
 ## More
 
 - [Reference](docs/REFERENCE.md): how it works, other release hosts (S3, any static URL), all
