@@ -1,7 +1,9 @@
-# hotprod
+# hotprod: zero-downtime deploys for self-hosted Next.js
 
-**Deploy self-hosted Next.js in seconds.** Push to main, and your running server swaps in the new
-code with no new container, no dropped requests, and automatic rollback if it breaks.
+**Deploy self-hosted Next.js in seconds, without rebuilding your Docker image.** Push to main, and
+your running server swaps in the new code with no new container, no dropped requests, and
+automatic rollback if it breaks. A Vercel-style deploy experience on your own EC2, ECS, App Runner,
+Fly, Railway, Docker or Kubernetes.
 
 - **Fast.** New code is live seconds after CI finishes. No image build, no container restart.
 - **Zero downtime.** The new version starts beside the old one and takes traffic only once healthy.
@@ -41,8 +43,8 @@ name publicly.
 - **No persistent disk needed.** A new or replaced instance fetches the newest release before it
   takes traffic, so autoscaling never serves stale code. Your image stays the same; ship a new
   one only for a Node or OS upgrade.
-- **Small instances.** Two servers run side by side only during a swap. When memory is tight,
-  hotprod stops the old one right after the new one proves healthy (about a minute).
+- **Off switch.** `HOTPROD_HOT_DEPLOYS=off` turns hot deploys off: the server runs the app in its
+  image and fetches nothing. Remove it to turn them back on.
 - **Setup is the 3 steps above**: one config line, one workflow file, one start command.
 
 ## More

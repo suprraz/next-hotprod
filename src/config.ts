@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
-import type { EngineOptions } from "./engine.ts";
+import { jsonLog, type EngineOptions } from "./engine.ts";
+import { webhookLogger } from "./events.ts";
 import { parsePublicKeys } from "./manifest.ts";
 import { anyTrust, keyTrust, sigstoreTrust, type Trust } from "./trust/index.ts";
 import { folderSource, githubSource, urlSource, type Source } from "./sources/index.ts";
@@ -58,9 +59,16 @@ export function trustFromEnv(env: Env = process.env): Trust {
  *   HOTPROD_ROOT         releases and state.json (default ~/.next-hotprod/<app>)
  *   HOTPROD_HEALTH_PATH  default "/"
  *   HOTPROD_POLL_MS, HOTPROD_WATCH_MS, HOTPROD_SKEW_MS, HOTPROD_DRAIN_MS, HOTPROD_MIN_VERSION
- *   HOTPROD_SKEW_MIN_FREE  percent of memory that must be free to keep the skew window (default 25)
+ *   HOTPROD_HOT_DEPLOYS    "off": the switch. Serve exactly the app in the image; fetch nothing
+ *   HOTPROD_EVENTS_URL     webhook for deploy events (Slack incoming-webhook URLs work as is)
  */
 export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
+  if (env.HOTPROD_SKEW_MIN_FREE) {
+    console.warn("HOTPROD_SKEW_MIN_FREE is no longer supported and is ignored; set HOTPROD_SKEW_MS=0 to turn the skew window off");
+  }
+  if (env.HOTPROD_EVENTS_URL && !/^https?:\/\//.test(env.HOTPROD_EVENTS_URL)) {
+    throw new Error("HOTPROD_EVENTS_URL must be an http(s) URL");
+  }
   return {
     port: num(env.PORT) ?? 3000,
     bakedDir: env.HOTPROD_BAKED_DIR || process.cwd(),
@@ -72,7 +80,8 @@ export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
     watchMs: num(env.HOTPROD_WATCH_MS),
     skewMs: num(env.HOTPROD_SKEW_MS),
     drainMs: num(env.HOTPROD_DRAIN_MS),
-    skewMinFree: pct(env.HOTPROD_SKEW_MIN_FREE),
+    hotDeploys: bool(env.HOTPROD_HOT_DEPLOYS),
+    log: env.HOTPROD_EVENTS_URL ? webhookLogger(env.HOTPROD_EVENTS_URL, env.HOTPROD_APP || "app", jsonLog) : undefined,
     minVersion: num(env.HOTPROD_MIN_VERSION),
   };
 }
@@ -84,9 +93,10 @@ export function num(v: string | undefined): number | undefined {
   return n;
 }
 
-function pct(v: string | undefined): number | undefined {
-  const n = num(v);
-  if (n === undefined) return undefined;
-  if (n < 0 || n > 100) throw new Error(`not a percentage: ${v}`);
-  return n / 100;
+function bool(v: string | undefined): boolean | undefined {
+  if (v === undefined || v.trim() === "") return undefined;
+  v = v.trim().toLowerCase();
+  if (["true", "1", "on"].includes(v)) return true;
+  if (["false", "0", "off"].includes(v)) return false;
+  throw new Error(`not true or false: ${v}`);
 }

@@ -1,10 +1,12 @@
 # Changelog
 
-## 0.3.0
+## Unreleased
 
-- Low memory: when less than `HOTPROD_SKEW_MIN_FREE` (default 25%) of memory is free with both
-  servers up, the old server stops right after the watch window instead of staying up for the
-  5-minute skew window.
+- `HOTPROD_EVENTS_URL`: posts deploy events (live, failed and rolled back, refused, crashed; one post per server) to a
+  webhook; Slack incoming-webhook URLs work as is. `webhookLogger` does the same from code.
+- `HOTPROD_HOT_DEPLOYS=off`: a switch that turns hot deploys off (the server runs the app in its
+  image and fetches nothing) without removing the other settings.
+- Removed `HOTPROD_SKEW_MIN_FREE` (staged as 0.3.0, never released); setting it logs a warning.
 - The public port opens only once the first server is healthy (it used to answer 503 while
   booting), so orchestrators with plain TCP health checks never route to an instance too early.
 - Docs: where it runs (any long-running Node host, ephemeral disks included), how a fresh

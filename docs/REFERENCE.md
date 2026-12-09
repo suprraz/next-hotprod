@@ -52,7 +52,7 @@ does it start the baked app, and it moves to the newest release on the next poll
 the newest release when it starts. What a persistent `HOTPROD_ROOT` adds is replay protection
 across restarts: without it, someone who controls your release source could serve an older,
 still unexpired signed release to a fresh instance. Set `HOTPROD_MIN_VERSION` when you build the
-image (e.g. to the build time) to bound that.
+image, to its build time in Unix seconds (`date +%s`), to bound that.
 
 The folder the server started from is the floor: if no release can run, that does. After a
 restart the server runs the last release that passed its watch window.
@@ -130,7 +130,8 @@ releases but cannot make a server run its code. New sources are small; see
 | `HOTPROD_WATCH_MS` | `60000` | how long a new release is watched before it counts as good |
 | `HOTPROD_SKEW_MS` | `300000` | how long old pages keep reaching the old server; `0` = off |
 | `HOTPROD_DRAIN_MS` | `300000` | how long in-flight requests may take to finish on the old server |
-| `HOTPROD_SKEW_MIN_FREE` | `25` | percent of memory that must be free, with both servers up, to keep the skew window; below it the old server stops after the watch. `0` = always keep it |
+| `HOTPROD_EVENTS_URL` | | webhook for deploy events: a release went live, failed and rolled back, was refused, or a server crashed. Posts JSON with a `text` field, so a Slack incoming-webhook URL works as is. Swaps and rollbacks are always sent; a repeating error once an hour. Credentials and query strings are stripped from URLs. Each server posts its own events |
+| `HOTPROD_HOT_DEPLOYS` | `on` | `off`: the switch. Run exactly the app in the image (not a release left on disk) and fetch nothing, with the other settings left in place. Takes effect on restart |
 | `HOTPROD_MIN_VERSION` | `0` | refuse anything older, even with no `state.json` |
 
 Logs are one JSON object per line on stdout (`"src":"hotprod"`).
@@ -171,6 +172,5 @@ that rolls back does so alone.
 
 - Swaps app code only. A new Node version, OS packages or environment variables need a new image.
 - Native modules must be built for the servers' OS and CPU: build on the same platform.
-- Two app servers share the machine during a swap and its watch window (a minute by default),
-  and during the skew window (5 minutes) when at least `HOTPROD_SKEW_MIN_FREE` of memory is free.
+- Two app servers share the machine during a swap, its watch window and the skew window.
 

@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createProxy, type Proxy } from "./proxy.ts";
 import { portPool, startServer, type AppServer } from "./server.ts";
@@ -39,19 +38,17 @@ export interface EngineOptions {
   source: Source | null;
   /** Default 30 s. */
   pollMs?: number;
+  /**
+   * The switch. false: serve exactly the baked app, ignore `source` and any release on disk, never
+   * poll. Default true.
+   */
+  hotDeploys?: boolean;
   /** How long a new server may take to become healthy. Default 90 s. */
   readyMs?: number;
   /** How long a new server is watched, with the old one kept for rollback. Default 60 s. */
   watchMs?: number;
   /** How long old pages keep reaching the old server after a swap. 0 turns it off. Default 5 min. */
   skewMs?: number;
-  /**
-   * Skip the skew window (stop the old server right after the watch) when less than this share
-   * of memory is free with both servers running. 0 always keeps it. Default 0.25.
-   */
-  skewMinFree?: number;
-  /** Free and total memory in bytes (tests). Default: the process's (cgroup-aware) view. */
-  memory?: () => { free: number; total: number };
   /** How long an old server may take to finish in-flight requests. Default 5 min. */
   drainMs?: number;
   /** Path that answers < 400 when the app is up. Default "/". */
@@ -82,7 +79,7 @@ type Candidate =
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
-const jsonLog: Logger = (level, msg, extra = {}) => console.log(JSON.stringify({ level, src: "hotprod", msg, ...extra }));
+export const jsonLog: Logger = (level, msg, extra = {}) => console.log(JSON.stringify({ level, src: "hotprod", msg, ...extra }));
 
 export async function startEngine(o: EngineOptions): Promise<Engine> {
   const log = o.log ?? jsonLog;
@@ -91,10 +88,16 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   const watchMs = o.watchMs ?? 60_000;
   const skewMs = o.skewMs ?? 300_000;
   const drainMs = o.drainMs ?? 300_000;
-  const skewMinFree = o.skewMinFree ?? 0.25;
-  const memory = o.memory ?? (() => ({ free: process.availableMemory(), total: process.constrainedMemory() || os.totalmem() }));
   const healthPath = o.healthPath ?? "/";
-  const onFatal = o.onFatal ?? (() => process.exit(1));
+  // Exit after a moment, so a webhook logger can still send the "no server could start" event.
+  const onFatal =
+    o.onFatal ??
+    (() => {
+      setTimeout(() => process.exit(1), 3_000);
+    });
+  const hotDeploysOff = o.hotDeploys === false;
+  /** The switch wins over however the source was built. */
+  const source = hotDeploysOff ? null : o.source;
 
   const state = loadState(o.releaseRoot, o.minVersion);
   const proxy = createProxy();
@@ -217,7 +220,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
         const n = (downloadFailures.get(id) ?? 0) + 1;
         downloadFailures.set(id, n);
         if (n >= 3) fail();
-        else o.source?.reset?.();
+        else source?.reset?.();
         throw e;
       }
       if (offer.version !== undefined) state.accept(offer.version);
@@ -250,11 +253,11 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     // 5. switch, keeping old pages on the old server (skew protection)
     route(next);
     const pinned =
-      skewMs > 0 && offer?.skew !== false && prev?.deploymentId && prev.deploymentId !== next.deploymentId && roomForSkew()
+      skewMs > 0 && offer?.skew !== false && prev?.deploymentId && prev.deploymentId !== next.deploymentId
         ? prev.deploymentId
         : undefined;
     if (pinned) proxy.pin(pinned, prev!.port);
-    log("info", "release live", { release: id, previous: prev?.id, ms: Date.now() - t0 });
+    log("info", "release live", { release: id, previous: prev?.id, ms: Date.now() - t0, boot: !booted });
 
     // 6. watch
     const ok = await watch(next);
@@ -278,18 +281,6 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     if (prev) void retireLater(prev, pinned);
   }
 
-  /** Is there memory to keep the old server for the skew window? If not, it goes after the watch. */
-  function roomForSkew(): boolean {
-    if (skewMinFree <= 0) return true;
-    const { free, total } = memory();
-    if (!total || free / total >= skewMinFree) return true;
-    log("warn", "low memory: skipping skew protection, old server stops after the watch window", {
-      freeMb: Math.round(free / 2 ** 20),
-      totalMb: Math.round(total / 2 ** 20),
-    });
-    return false;
-  }
-
   /** After the skew window and the drain, stop the old server and delete unused releases. */
   async function retireLater(prev: AppServer, pinned: string | undefined) {
     if (pinned) {
@@ -305,15 +296,27 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
 
   function check(): Promise<void> {
     return enqueue(async () => {
-      if (stopped || !o.source) return;
+      if (stopped || !source) return;
       try {
-        const offer = await o.source.poll();
+        const offer = await source.poll();
         // `undefined`: unchanged. `null`: an unsigned pointer was removed, so run the baked code.
-        if (offer !== undefined) await swapTo(offer ? { kind: "release", offer } : { kind: "baked" });
+        if (offer !== undefined) {
+          try {
+            await swapTo(offer ? { kind: "release", offer } : { kind: "baked" });
+          } catch (e) {
+            // Say which release failed, not just which one is still serving.
+            if (offer && e && typeof e === "object") Object.assign(e, { failed: offer.id });
+            throw e;
+          }
+        }
       } catch (e) {
-        log("error", "release check failed; still serving the previous one", { release: current?.id, err: String(e) });
+        log("error", "release check failed; still serving the previous one", {
+          release: current?.id,
+          failed: (e as { failed?: string })?.failed,
+          err: String(e),
+        });
         // A temporary failure (not a bad release): make the source offer it again next time.
-        if ((e as { retryable?: boolean }).retryable) o.source.reset?.();
+        if ((e as { retryable?: boolean }).retryable) source.reset?.();
       }
       if (booted && !current && !stopped) {
         // Every fallback failed: try the floor once more, else let the process be replaced.
@@ -336,9 +339,10 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
 
   // Boot: newest release, else the last good one, else the baked code. The public port opens only
   // once one of them is healthy, so even a plain TCP health check never sends traffic too early.
-  if (o.source) await check();
+  if (source) await check();
+  else if (hotDeploysOff) log("info", "hot deploys off (HOTPROD_HOT_DEPLOYS=off): serving the app in the image", {});
   const good = state.good;
-  if (!current && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js"))) {
+  if (!current && !hotDeploysOff && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js"))) {
     try {
       await swapTo({ kind: "last-good", id: good });
     } catch (e) {
@@ -370,7 +374,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   const loop = () => {
     timer = setTimeout(() => void check().then(() => !stopped && loop()), pollMs);
   };
-  if (o.source) loop();
+  if (source) loop();
 
   return { proxy, current: () => current?.id, check, stop };
 }
