@@ -8,7 +8,8 @@ import type { Logger } from "./engine.ts";
  *
  * Swaps and rollbacks are always sent. Errors that repeat (a source that stays down) are sent once
  * an hour per distinct error. URLs in error text are cut at the query string, so a presigned or
- * tokenized source URL never reaches the webhook.
+ * tokenized source URL never reaches the webhook. Each server posts its own events, so a fleet of N
+ * servers posts each swap N times.
  */
 const ALWAYS = new Set(["release live", "rolled back", "new release failed after going live; rolling back"]);
 const REPEATING = new Set([
@@ -17,10 +18,18 @@ const REPEATING = new Set([
   "no server could start",
   "release check failed; still serving the previous one",
   "last good release failed to start",
+  "refusing release older than one already accepted",
+  "skipping release marked bad",
 ]);
 const HOUR = 3_600_000;
 
-const redact = (v: unknown) => (typeof v === "string" ? v.replace(/(https?:\/\/[^\s?#]+)[?#]\S*/g, "$1?…") : v);
+/** Cut URLs at the query string and drop any user:password@ part. */
+const redact = (v: unknown) =>
+  typeof v === "string"
+    ? v.replace(/(https?:\/\/)[^\s/@]+@/g, "$1***@").replace(/(https?:\/\/[^\s?#]+)[?#]\S*/g, "$1?…")
+    : v;
+/** Errors that differ only in numbers, ids or ports count as the same error. */
+const shape = (v: unknown) => String(v ?? "").replace(/https?:\/\/\S+/g, "URL").replace(/[0-9a-f]{6,}|\d+/gi, "#").slice(0, 120);
 
 export function webhookLogger(url: string, app: string, next: Logger, post: typeof fetch = fetch): Logger {
   const sent = new Map<string, number>();
@@ -29,16 +38,17 @@ export function webhookLogger(url: string, app: string, next: Logger, post: type
     next(level, msg, extra);
     if (msg === "release live" && extra.boot) return; // an instance starting is not a deploy
     if (!ALWAYS.has(msg) && !REPEATING.has(msg)) return;
-    const release = typeof extra.release === "string" ? extra.release : undefined;
+    const failed = typeof extra.failed === "string" ? extra.failed : undefined;
+    const release = failed ?? (typeof extra.release === "string" ? extra.release : undefined);
     const err = redact(extra.err);
     if (REPEATING.has(msg)) {
       const now = Date.now();
       for (const [k, t] of sent) if (t <= now - HOUR) sent.delete(k);
-      const key = `${msg}\0${release ?? ""}\0${String(err ?? "")}`;
+      const key = `${msg}\0${release ?? ""}\0${String(extra.failed ?? "")}\0${shape(err)}`;
       if (sent.has(key)) return;
       sent.set(key, now);
     }
-    const icon = level === "error" ? "🔴" : level === "warn" ? "🟡" : "🟢";
+    const icon = level === "error" ? "🔴" : level === "warn" || msg === "rolled back" ? "🟡" : "🟢";
     const details = Object.fromEntries(Object.entries(extra).map(([k, v]) => [k, redact(v)]));
     const body = {
       details,

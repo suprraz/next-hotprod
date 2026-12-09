@@ -6,8 +6,13 @@ const key = generateKeyPair().publicKey;
 const base = { HOTPROD_APP: "demo", HOTPROD_PUBLIC_KEYS: key };
 
 describe("configuration from the environment", () => {
-  it("runs the baked app only when HOTPROD_SOURCE is unset or hot deploys are off", () => {
-    expect(sourceFromEnv({ HOTPROD_SOURCE: "/tmp/x", HOTPROD_APP: "a", HOTPROD_HOT_DEPLOYS: "off" })).toBeNull();
+  it("reads the hot deploys switch in any case", () => {
+    for (const v of ["off", "OFF", "False", " 0 "]) expect(engineOptionsFromEnv({ HOTPROD_HOT_DEPLOYS: v }).hotDeploys).toBe(false);
+    expect(engineOptionsFromEnv({}).hotDeploys).toBeUndefined();
+    expect(() => engineOptionsFromEnv({ HOTPROD_HOT_DEPLOYS: "disabled" })).toThrow();
+  });
+
+  it("runs the baked app only when HOTPROD_SOURCE is unset", () => {
     expect(sourceFromEnv({})).toBeNull();
   });
 

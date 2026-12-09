@@ -29,8 +29,10 @@ describe("deploy events webhook", () => {
 
   it("sends a repeated event for the same release once, not every poll", async () => {
     const { posts, log } = setup();
-    for (let i = 0; i < 5; i++) log("error", "release check failed; still serving the previous one", { release: "r1", err: "r2: HTTP 500" });
-    log("error", "release check failed; still serving the previous one", { release: "r1", err: "r3: HTTP 500" });
+    for (let i = 0; i < 5; i++) {
+      log("error", "release check failed; still serving the previous one", { release: "r1", failed: "r2", err: `port ${3001 + i} not ready after ${i}ms` });
+    }
+    log("error", "release check failed; still serving the previous one", { release: "r1", failed: "r3", err: "port 3001 not ready after 1ms" });
     await new Promise((r) => setTimeout(r, 0));
     expect(posts).toHaveLength(2);
   });
@@ -52,6 +54,17 @@ describe("deploy events webhook", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(JSON.stringify(posts[0])).not.toContain("secret");
     expect(posts[0].text).toMatch(/^🔴 demo: release check failed/);
+  });
+
+  it("drops user:password from URLs and colours a rollback amber", async () => {
+    const { posts, log } = setup();
+    log("error", "release check failed; still serving the previous one", { err: "GET https://deploy:s3cr3t@releases.example.com/app/release.json: HTTP 500" });
+    log("info", "rolled back", { release: "r1" });
+    log("warn", "refusing release older than one already accepted", { release: "r0" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(JSON.stringify(posts)).not.toContain("s3cr3t");
+    expect(posts[1].text).toMatch(/^🟡/);
+    expect(posts).toHaveLength(3);
   });
 
   it("warns when the webhook answers with an error status", async () => {

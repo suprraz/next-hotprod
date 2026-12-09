@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `HOTPROD_EVENTS_URL`: posts deploy events (live, failed and rolled back, refused, crashed) to a
+- `HOTPROD_EVENTS_URL`: posts deploy events (live, failed and rolled back, refused, crashed; one post per server) to a
   webhook; Slack incoming-webhook URLs work as is. `webhookLogger` does the same from code.
 - `HOTPROD_HOT_DEPLOYS=off`: a switch that turns hot deploys off (the server runs the app in its
   image and fetches nothing) without removing the other settings.

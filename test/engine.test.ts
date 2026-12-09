@@ -180,8 +180,11 @@ describe("engine", () => {
     const baked = tmpdir();
     fakeApp(baked, "baked");
     const port = freePort();
-    const engine = await startEngine({ port, host: "127.0.0.1", bakedDir: baked, bakedId: "baked", releaseRoot: root, source: null, watchMs: 500, readyMs: 5_000, log: () => {} });
+    const engine = await startEngine({ port, host: "127.0.0.1", bakedDir: baked, bakedId: "baked", releaseRoot: root, source: folderSource(ch.dir, { app: "demo", trust: keyTrust([k.publicKey]) }), hotDeploys: false, watchMs: 500, readyMs: 5_000, log: () => {} });
     engines.push(engine);
+    expect((await get(port)).body).toBe("baked");
+    await ch.publish("r2", 2);
+    await engine.check();
     expect((await get(port)).body).toBe("baked");
   });
 
