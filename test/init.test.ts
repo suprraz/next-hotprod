@@ -49,6 +49,13 @@ describe("init", () => {
     expect(fs.readFileSync(path.join(dir, ".github/workflows/hotprod.yml"), "utf8")).toContain("on:\n  push:\n    branches: [main]\n  workflow_dispatch:");
   });
 
+  it("keeps the file's indentation", () => {
+    const dir = project();
+    fs.writeFileSync(path.join(dir, "package.json"), '{\n\t"name": "tabs",\n\t"dependencies": { "next": "16" }\n}\n');
+    init({ dir, install: false });
+    expect(fs.readFileSync(path.join(dir, "package.json"), "utf8")).toMatch(/^\t"name"/m);
+  });
+
   it("leaves an existing workflow alone and is safe to run twice", () => {
     const dir = project();
     init({ dir, install: false });
@@ -63,5 +70,11 @@ describe("init", () => {
     expect(appName("@x/My App!", "/tmp")).toBe("My-App-");
     expect(withStandalone("module.exports = {\n};")).toEqual({ src: 'module.exports = {\n  output: "standalone",\n};', changed: true });
     expect(withStandalone('export default { output: "export" }')).toHaveProperty("problem");
+    // Edits the exported object, not the first one in the file.
+    const two = 'const securityHeaders = { a: 1 };\nconst nextConfig = {\n  b: 2,\n};\nexport default withBundle(nextConfig);\n';
+    const r = withStandalone(two) as { src: string };
+    expect(r.src).toContain('const nextConfig = {\n  output: "standalone",');
+    expect(r.src).toContain("const securityHeaders = { a: 1 };");
+    expect(withStandalone("export default makeConfig();")).toHaveProperty("problem");
   });
 });

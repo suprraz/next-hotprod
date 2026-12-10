@@ -20,7 +20,14 @@ npx next-hotprod init      # then commit and push the files it adds
 ```
 
 In production, start the app with `npx next-hotprod run` instead of `node server.js` or
-`next start` (Dockerfile: `CMD ["npx", "next-hotprod", "run"]`). Then, to ship:
+`next start`. In a Dockerfile that copies `.next/standalone`:
+
+```dockerfile
+RUN npm install --prefix /opt/hotprod next-hotprod sigstore@5
+CMD ["/opt/hotprod/node_modules/.bin/next-hotprod", "run"]
+```
+
+Then, to ship:
 
 ```sh
 npx next-hotprod deploy

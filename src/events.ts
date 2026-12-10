@@ -20,6 +20,7 @@ const REPEATING = new Set([
   "last good release failed to start",
   "refusing release older than one already accepted",
   "skipping release marked bad",
+  "release is older than the image; serving the image",
 ]);
 const HOUR = 3_600_000;
 

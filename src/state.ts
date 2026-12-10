@@ -13,14 +13,17 @@ export interface SavedState {
   bad: string[];
   /** Last release that passed its watch window: what runs after a restart if nothing newer works. */
   good?: string;
+  /** Its signed version, when known. */
+  goodVersion?: number;
 }
 
 export interface State {
   readonly highest: number;
   readonly good: string | undefined;
+  readonly goodVersion: number | undefined;
   isBad(id: string): boolean;
   markBad(id: string): void;
-  markGood(id: string): void;
+  markGood(id: string, version?: number): void;
   /** Raise the high-water mark to `version` (no-op if lower). */
   accept(version: number): void;
 }
@@ -35,6 +38,7 @@ export function loadState(root: string, minVersion = 0): State {
     if (Number.isSafeInteger(saved.highest)) s.highest = Math.max(s.highest, saved.highest!);
     if (Array.isArray(saved.bad)) s.bad = saved.bad.filter((b) => typeof b === "string");
     if (typeof saved.good === "string" && ID.test(saved.good)) s.good = saved.good;
+    if (Number.isSafeInteger(saved.goodVersion)) s.goodVersion = saved.goodVersion;
   } catch {
     // First run, or unreadable: start from minVersion.
   }
@@ -50,14 +54,19 @@ export function loadState(root: string, minVersion = 0): State {
     get good() {
       return s.good;
     },
+    get goodVersion() {
+      return s.goodVersion;
+    },
     isBad: (id) => s.bad.includes(id),
     markBad(id) {
       s.bad = [...s.bad.filter((b) => b !== id), id].slice(-MAX_BAD);
       save();
     },
-    markGood(id) {
-      if (s.good === id) return;
+    markGood(id, version) {
+      if (s.good === id && (version === undefined || s.goodVersion === version)) return;
+      if (s.good !== id) s.goodVersion = undefined;
       s.good = id;
+      if (version !== undefined) s.goodVersion = version;
       save();
     },
     accept(version) {

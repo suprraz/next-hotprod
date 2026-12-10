@@ -34,7 +34,13 @@ export function bakedDirFor(dir: string): string {
   const standalone = path.join(dir, ".next/standalone");
   if (!fs.existsSync(path.join(standalone, "server.js"))) return dir;
   const copy = (from: string, to: string) => {
-    if (fs.existsSync(from) && !fs.existsSync(to)) fs.cpSync(from, to, { recursive: true });
+    if (!fs.existsSync(from) || fs.existsSync(to)) return;
+    try {
+      fs.cpSync(from, to, { recursive: true });
+    } catch (e) {
+      // Read-only filesystem, e.g.: serve without them rather than not at all.
+      console.warn(`next-hotprod: could not copy ${from} to ${to} (${(e as Error).message}); copy it there when you build the image`);
+    }
   };
   copy(path.join(dir, ".next/static"), path.join(standalone, ".next/static"));
   copy(path.join(dir, "public"), path.join(standalone, "public"));

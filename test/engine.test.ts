@@ -190,20 +190,35 @@ describe("engine", () => {
 
   it("a new image (full deploy) wins over an older hot release; a newer one still applies", async () => {
     const ch = channel();
-    await ch.publish("r1", 100);
+    await ch.publish("r1", 1_700_000_000);
     const baked = tmpdir();
     fakeApp(baked, "baked");
     const port = freePort();
     const engine = await startEngine({
       port, host: "127.0.0.1", bakedDir: baked, bakedId: "baked", releaseRoot: tmpdir(),
       source: folderSource(ch.dir, { app: "demo", trust: keyTrust([k.publicKey]) }),
-      imageVersion: 200, pollMs: 3_600_000, watchMs: 500, readyMs: 5_000, log: () => {},
+      imageVersion: 1_800_000_000, pollMs: 3_600_000, watchMs: 500, readyMs: 5_000, log: () => {},
     });
     engines.push(engine);
     expect((await get(port)).body).toBe("baked");
-    await ch.publish("r2", 300);
+    await ch.publish("r2", 1_900_000_000);
     await engine.check();
     expect((await get(port)).body).toBe("r2");
+  });
+
+  it("small custom version numbers are never compared with the image", async () => {
+    const ch = channel();
+    await ch.publish("r1", 42);
+    const baked = tmpdir();
+    fakeApp(baked, "baked");
+    const port = freePort();
+    const engine = await startEngine({
+      port, host: "127.0.0.1", bakedDir: baked, bakedId: "baked", releaseRoot: tmpdir(),
+      source: folderSource(ch.dir, { app: "demo", trust: keyTrust([k.publicKey]) }),
+      imageVersion: 1_800_000_000, pollMs: 3_600_000, watchMs: 500, readyMs: 5_000, log: () => {},
+    });
+    engines.push(engine);
+    expect((await get(port)).body).toBe("r1");
   });
 
   it("a release signed --no-skew cuts old pages off the previous release at once", async () => {

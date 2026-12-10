@@ -106,6 +106,12 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   const source = hotDeploysOff ? null : o.source;
 
   const state = loadState(o.releaseRoot, o.minVersion);
+  /**
+   * Full deploys beat older hot releases. Only for versions that are times in seconds (the default);
+   * small custom version numbers (pack --version 42) are never compared with the image.
+   */
+  const olderThanImage = (version: number) => !!o.imageVersion && version > 1_000_000_000 && version < o.imageVersion;
+  const supersededLogged = new Set<string>();
   const proxy = createProxy();
   const takePort = portPool(o.port);
   const live = new Set<AppServer>();
@@ -213,8 +219,12 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
         log("warn", "refusing release older than one already accepted", { release: id, version: offer.version, highest: state.highest });
         return state.markBad(id);
       }
-      if (o.imageVersion && offer.version! < o.imageVersion) {
-        return log("info", "image is newer than the release; serving the image", { release: id, version: offer.version, image: o.imageVersion });
+      if (olderThanImage(offer.version!)) {
+        if (!supersededLogged.has(id)) {
+          supersededLogged.add(id);
+          log("warn", "release is older than the image; serving the image", { release: id, version: offer.version, image: o.imageVersion });
+        }
+        return;
       }
     }
 
@@ -286,7 +296,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     }
 
     // 7. commit
-    if (c.kind !== "baked") state.markGood(id);
+    if (c.kind !== "baked") state.markGood(id, offer?.version);
     if (prev) void retireLater(prev, pinned);
   }
 
@@ -351,9 +361,11 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   if (source) await check();
   else if (hotDeploysOff) log("info", "hot deploys off (HOTPROD_HOT_DEPLOYS=off): serving the app in the image", {});
   const good = state.good;
-  // A release unpacked before the image was built is older than it: the image wins.
-  const olderThanImage = (id: string) => !!o.imageVersion && fs.statSync(path.join(o.releaseRoot, id)).mtimeMs / 1000 < o.imageVersion;
-  if (!current && !hotDeploysOff && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js")) && !olderThanImage(good)) {
+  // A release signed before the image was built is older than it: the image wins. Without a saved
+  // version (state from an older next-hotprod), the time it was unpacked stands in.
+  const goodOlder = () =>
+    olderThanImage(state.goodVersion ?? Math.floor(fs.statSync(path.join(o.releaseRoot, good!)).mtimeMs / 1000));
+  if (!current && !hotDeploysOff && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js")) && !goodOlder()) {
     try {
       await swapTo({ kind: "last-good", id: good });
     } catch (e) {
