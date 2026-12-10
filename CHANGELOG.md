@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Native add-on check: `pack` warns about packages with compiled `.node` files and the platform
+  they were built for; servers refuse a release whose add-ons can't load on their OS and CPU
+  (before starting it, with the package named in logs and webhook events), and warn when a
+  release adds new add-ons.
+
 ## 0.4.0
 
 - `HOTPROD_EVENTS_URL`: posts deploy events (live, failed and rolled back, refused, crashed; one post per server) to a

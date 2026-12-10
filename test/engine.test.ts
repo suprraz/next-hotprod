@@ -188,6 +188,26 @@ describe("engine", () => {
     expect((await get(port)).body).toBe("baked");
   });
 
+  it("refuses a release with native add-ons built for another machine, before starting it", async () => {
+    const ch = channel();
+    await ch.publish("r1", 1);
+    const { engine, port, logs } = await boot(ch);
+    const src = tmpdir();
+    fakeApp(src, "r2");
+    const other = process.arch === "x64" ? 0xb7 : 0x3e; // the CPU this machine isn't
+    const header = Buffer.alloc(64);
+    header.writeUInt32BE(0x7f454c46, 0);
+    header[5] = 1;
+    header.writeUInt16LE(other, 18);
+    fs.mkdirSync(path.join(src, "node_modules/addon"), { recursive: true });
+    fs.writeFileSync(path.join(src, "node_modules/addon/addon.node"), header);
+    await pack({ app: "demo", id: "r2", version: 2, privateKey: k.privateKey, outDir: ch.dir, dir: src });
+    await engine.check();
+    expect((await get(port)).body).toBe("r1");
+    expect(logs.some((l) => l.startsWith("release can't be hot deployed") && l.includes("addon (built for linux"))).toBe(true);
+    expect(logs.some((l) => l.startsWith("release live") && l.includes('"r2"'))).toBe(false);
+  });
+
   it("a release signed --no-skew cuts old pages off the previous release at once", async () => {
     const ch = channel();
     await ch.publish("r1", 1);

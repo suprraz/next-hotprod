@@ -20,6 +20,8 @@ const REPEATING = new Set([
   "last good release failed to start",
   "refusing release older than one already accepted",
   "skipping release marked bad",
+  "release can't be hot deployed: native add-ons built for another machine",
+  "release adds native add-ons; they load here, but check that system libraries they need are in the image",
 ]);
 const HOUR = 3_600_000;
 
