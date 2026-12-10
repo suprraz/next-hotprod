@@ -43,6 +43,10 @@ name publicly.
 - **No persistent disk needed.** A new or replaced instance fetches the newest release before it
   takes traffic, so autoscaling never serves stale code. Your image stays the same; ship a new
   one only for a Node or OS upgrade.
+- **What needs a new image**: a Node or OS upgrade, and system programs your app calls (ffmpeg,
+  Chromium). New npm packages ship with the release. Packages with compiled code (sharp, bcrypt)
+  do too, if CI builds on the same OS and CPU as your servers; if not, CI warns and servers refuse
+  the release instead of breaking.
 - **Off switch.** `HOTPROD_HOT_DEPLOYS=off` turns hot deploys off: the server runs the app in its
   image and fetches nothing. Remove it to turn them back on.
 - **Setup is the 3 steps above**: one config line, one workflow file, one start command.

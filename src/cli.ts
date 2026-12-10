@@ -83,6 +83,12 @@ async function main(argv: string[]) {
         dir: v.dir,
         tarball: v.tarball,
       });
+      if (r.native.length) {
+        const targets = [...new Set(r.native.map((f) => `${f.platform} ${f.arch}`))].join(", ");
+        const pkgs = [...new Set(r.native.map((f) => f.pkg))].join(", ");
+        const msg = `native add-ons in this release: ${pkgs} (built for ${targets}). Servers on another OS or CPU will refuse it; build on the same platform as your servers.`;
+        console.error(env.GITHUB_ACTIONS ? `::warning title=next-hotprod::${msg}` : `warning: ${msg}`);
+      }
       console.log(JSON.stringify({ tarball: r.tarball, envelope: r.envelope, ...r.manifest }, null, 2));
       return;
     }

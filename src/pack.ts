@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { checkManifest, ID, signManifest, type Envelope, type Manifest } from "./manifest.ts";
+import { findNative, type NativeFile } from "./native.ts";
 import { sigstoreSign } from "./trust/sigstore.ts";
 
 export interface PackOptions {
@@ -45,14 +46,22 @@ function assembleNext(project: string, into: string) {
 }
 
 /** Build `<out>/<id>.tgz` and the signed `<out>/release.json` for it. */
-export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarball: string; envelope: string }> {
+export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarball: string; envelope: string; native: NativeFile[] }> {
   if (!ID.test(o.id)) throw new Error(`bad release id ${o.id}`);
   if (!o.privateKey && !o.keyless) throw new Error("nothing to sign with: give a signing key, keyless, or both");
   if ([o.nextProject, o.dir, o.tarball].filter(Boolean).length !== 1) throw new Error("give exactly one of --next, --dir, --tarball");
   fs.mkdirSync(o.outDir, { recursive: true });
   const out = path.join(o.outDir, `${o.id}.tgz`);
+  let native: NativeFile[] = [];
   if (o.tarball) {
     fs.copyFileSync(o.tarball, out);
+    const look = fs.mkdtempSync(path.join(os.tmpdir(), "hotprod-scan-"));
+    try {
+      tar(["-xzf", out, "-C", look]);
+      native = await findNative(look);
+    } finally {
+      fs.rmSync(look, { recursive: true, force: true });
+    }
   } else {
     let dir = o.dir!;
     let tmp: string | undefined;
@@ -62,6 +71,7 @@ export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarbal
       dir = tmp;
     }
     if (!fs.existsSync(path.join(dir, "server.js"))) throw new Error(`${dir} has no server.js`);
+    native = await findNative(dir);
     tar(["-czf", out, "-C", dir, "."]);
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -85,5 +95,5 @@ export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarbal
   const signed: Envelope = o.privateKey ? signManifest(manifest, o.privateKey) : { signed: JSON.stringify(manifest), signatures: [] };
   if (o.keyless) signed.sigstore = await sigstoreSign(Buffer.from(signed.signed, "utf8"));
   fs.writeFileSync(envelope, JSON.stringify(signed, null, 2) + "\n");
-  return { manifest, tarball: out, envelope };
+  return { manifest, tarball: out, envelope, native };
 }

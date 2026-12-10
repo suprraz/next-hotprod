@@ -3,6 +3,7 @@ import path from "node:path";
 import { createProxy, type Proxy } from "./proxy.ts";
 import { portPool, startServer, type AppServer } from "./server.ts";
 import { prune, type Offer, type Source } from "./sources/index.ts";
+import { findNative, nativePackages, unloadable } from "./native.ts";
 import { loadState } from "./state.ts";
 
 /**
@@ -226,8 +227,32 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
       if (offer.version !== undefined) state.accept(offer.version);
     }
 
-    // 3. start beside the current server
+    // 2b. can this machine run it? Native add-ons compiled for another OS or CPU never load.
     const prev = current;
+    if (offer) {
+      const native = await findNative(dir);
+      const bad = unloadable(native);
+      if (bad.length) {
+        log("error", "release can't be hot deployed: native add-ons built for another machine", {
+          release: id,
+          server: `${process.platform} ${process.arch}`,
+          packages: bad,
+          fix: "build the release on the same OS and CPU as your servers",
+        });
+        fail();
+        return;
+      }
+      const before = new Set(prev ? nativePackages(await findNative(prev.dir)) : []);
+      const added = nativePackages(native).filter((p) => !before.has(p));
+      if (prev && added.length) {
+        log("warn", "release adds native add-ons; they load here, but check that system libraries they need are in the image", {
+          release: id,
+          packages: added,
+        });
+      }
+    }
+
+    // 3. start beside the current server
     if (prev) await carryStatic(prev.dir, dir);
     let next: AppServer;
     try {

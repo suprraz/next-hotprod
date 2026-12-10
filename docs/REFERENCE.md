@@ -171,6 +171,14 @@ that rolls back does so alone.
 ## Limits
 
 - Swaps app code only. A new Node version, OS packages or environment variables need a new image.
-- Native modules must be built for the servers' OS and CPU: build on the same platform.
+- Native add-ons (packages with compiled `.node` files, like sharp or bcrypt) must be built for the
+  servers' OS and CPU: build on the same platform. `pack` lists them and warns (a GitHub Actions
+  warning in CI). Before starting a release, a server reads each `.node` file's header and refuses
+  the release if a package has none it can load, naming the package and the platform it was built
+  for; a package that ships prebuilt files for several platforms is fine if one fits. A release
+  that adds native add-ons logs a warning (they may need system libraries the image lacks).
+- System programs the app runs (ffmpeg, Chromium) and the Node version come from the image. These
+  can't be detected; change them with a new image. An add-on built for another Node version fails
+  at startup and rolls back.
 - Two app servers share the machine during a swap, its watch window and the skew window.
 
