@@ -50,6 +50,7 @@
   },
   "files": [
     "dist",
+    "examples",
     "README.md",
     "SECURITY.md",
     "CHANGELOG.md",

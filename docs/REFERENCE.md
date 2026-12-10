@@ -2,6 +2,22 @@
 
 Everything the [README](../README.md) leaves out.
 
+## What `init` writes
+
+- `next.config`: `output: "standalone"`.
+- `.github/workflows/hotprod.yml`: [the example workflow](../examples/github-actions.yml) with your
+  app name. It runs when you run `npx next-hotprod deploy` (or Run workflow in GitHub Actions), and
+  with `--on-push` on every push to your default branch too.
+- `package.json`: `next-hotprod` and `sigstore` as dependencies, and
+  `"hotprod": { "app", "source", "identity" }`. `next-hotprod run` reads those instead of
+  `HOTPROD_APP`, `HOTPROD_SOURCE` and `HOTPROD_SIGSTORE_IDENTITY`; the variables win when set.
+
+Scripts are left alone. `next-hotprod deploy` runs the workflow on the deploy branch with the
+GitHub CLI (`gh`, signed in as you) and waits until the release is published.
+
+Run from the project root after `next build`, `next-hotprod run` serves `.next/standalone` (with
+the static files and `public/` copied in). Run from a standalone folder, it serves that folder.
+
 ## Signing with a key
 
 Keyless signing needs nothing stored, but it records the repository name in Sigstore's public
@@ -53,6 +69,14 @@ the newest release when it starts. What a persistent `HOTPROD_ROOT` adds is repl
 across restarts: without it, someone who controls your release source could serve an older,
 still unexpired signed release to a fresh instance. Set `HOTPROD_MIN_VERSION` when you build the
 image, to its build time in Unix seconds (`date +%s`), to bound that.
+
+**Full deploys and hot deploys together.** The baked app knows when it was built (from the file
+times `next build` left), and a release signed before that is older than it. So when your platform
+rolls out a new image, it serves its own code even if the newest hot release is older, and a hot
+release made after the image still applies. Unpacked releases on a persistent disk follow the same
+rule. The ordering is by build time, not commit: rebuilding an image from older code (a platform
+rollback) serves that code, which is usually what a rollback means. Skipped releases are logged
+once as a warning and sent to `HOTPROD_EVENTS_URL`.
 
 The folder the server started from is the floor: if no release can run, that does. After a
 restart the server runs the last release that passed its watch window.
@@ -131,6 +155,7 @@ releases but cannot make a server run its code. New sources are small; see
 | `HOTPROD_SKEW_MS` | `300000` | how long old pages keep reaching the old server; `0` = off |
 | `HOTPROD_DRAIN_MS` | `300000` | how long in-flight requests may take to finish on the old server |
 | `HOTPROD_EVENTS_URL` | | webhook for deploy events: a release went live, failed and rolled back, was refused, or a server crashed. Posts JSON with a `text` field, so a Slack incoming-webhook URL works as is. Swaps and rollbacks are always sent; a repeating error once an hour. Credentials and query strings are stripped from URLs. Each server posts its own events |
+| `HOTPROD_IMAGE_VERSION` | the baked app's build time | releases signed before this (seconds) are older than the image, which keeps serving. Read from the file times `next build` left (kept by `docker COPY`); `0` turns it off. Only applies to time-based versions (the default), never to small custom `--version` numbers |
 | `HOTPROD_HOT_DEPLOYS` | `on` | `off`: the switch. Run exactly the app in the image (not a release left on disk) and fetch nothing, with the other settings left in place. Takes effect on restart |
 | `HOTPROD_MIN_VERSION` | `0` | refuse anything older, even with no `state.json` |
 

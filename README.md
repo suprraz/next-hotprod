@@ -13,26 +13,31 @@ Fly, Railway, Docker or Kubernetes.
 
 ## Try it
 
-**1.** In `next.config`, set `output: "standalone"`.
-
-**2.** Copy [`examples/github-actions.yml`](examples/github-actions.yml) to
-`.github/workflows/hotprod.yml` and set your app name in it. Each run builds, signs and publishes a
-release.
-
-**3.** On your server, start the app through hotprod instead of `node server.js`:
+In your Next.js project (on GitHub), once:
 
 ```sh
-# in your standalone app folder (.next/standalone, with static files copied in)
-npm i next-hotprod sigstore
-HOTPROD_SOURCE=github:me/my-app \
-HOTPROD_APP=my-app \
-HOTPROD_SIGSTORE_IDENTITY=https://github.com/me/my-app/.github/workflows/hotprod.yml@refs/heads/main \
-  npx next-hotprod run
+npx next-hotprod init      # then commit and push the files it adds
 ```
 
-That's it. Every release your workflow publishes goes live within about 30 seconds.
+In production, start the app with `npx next-hotprod run` instead of `node server.js` or
+`next start`. In a Dockerfile that copies `.next/standalone`:
 
-Private repo? Add `HOTPROD_TOKEN` (read-only), and consider
+```dockerfile
+RUN npm install --prefix /opt/hotprod next-hotprod sigstore@5
+CMD ["/opt/hotprod/node_modules/.bin/next-hotprod", "run"]
+```
+
+Then, to ship:
+
+```sh
+npx next-hotprod deploy
+```
+
+That's it: live within seconds of the build finishing. No keys, no secrets, no settings on the
+server, and your own scripts are untouched. Want every push to deploy? `init --on-push` (skip it
+if your host already deploys on push).
+
+Private repo? Give servers `HOTPROD_TOKEN` (read-only), and consider
 [signing with a key](docs/REFERENCE.md#signing-with-a-key), since keyless signing logs the repo
 name publicly.
 
@@ -43,9 +48,12 @@ name publicly.
 - **No persistent disk needed.** A new or replaced instance fetches the newest release before it
   takes traffic, so autoscaling never serves stale code. Your image stays the same; ship a new
   one only for a Node or OS upgrade.
+- **Full and hot deploys together.** Keep deploying images your usual way (App Runner, ECS, Fly,
+  Kubernetes) and use hot deploys for quick changes, or the other way round. A new image always
+  wins over an older hot release, and a hot release made after the image still applies. Nothing
+  to set.
 - **Off switch.** `HOTPROD_HOT_DEPLOYS=off` turns hot deploys off: the server runs the app in its
   image and fetches nothing. Remove it to turn them back on.
-- **Setup is the 3 steps above**: one config line, one workflow file, one start command.
 
 ## More
 
