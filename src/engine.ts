@@ -55,6 +55,12 @@ export interface EngineOptions {
   healthPath?: string;
   /** Refuse signed releases below this version even with no saved state. */
   minVersion?: number;
+  /**
+   * When the baked app was built (seconds; the same scale as release versions). A release signed
+   * before it is older than the image, so the image keeps serving: a full deploy (a new image)
+   * always wins over an older hot release, and a hot release made after it still applies.
+   */
+  imageVersion?: number;
   /** Extra environment for the app process. */
   childEnv?: (id: string) => Record<string, string>;
   log?: Logger;
@@ -207,6 +213,9 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
         log("warn", "refusing release older than one already accepted", { release: id, version: offer.version, highest: state.highest });
         return state.markBad(id);
       }
+      if (o.imageVersion && offer.version! < o.imageVersion) {
+        return log("info", "image is newer than the release; serving the image", { release: id, version: offer.version, image: o.imageVersion });
+      }
     }
 
     // 2. install
@@ -342,7 +351,9 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   if (source) await check();
   else if (hotDeploysOff) log("info", "hot deploys off (HOTPROD_HOT_DEPLOYS=off): serving the app in the image", {});
   const good = state.good;
-  if (!current && !hotDeploysOff && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js"))) {
+  // A release unpacked before the image was built is older than it: the image wins.
+  const olderThanImage = (id: string) => !!o.imageVersion && fs.statSync(path.join(o.releaseRoot, id)).mtimeMs / 1000 < o.imageVersion;
+  if (!current && !hotDeploysOff && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js")) && !olderThanImage(good)) {
     try {
       await swapTo({ kind: "last-good", id: good });
     } catch (e) {

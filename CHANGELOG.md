@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `next-hotprod init`: one command sets up a project (standalone output, a release workflow,
+  settings in package.json `"hotprod"` so a server needs no variables). Scripts are left alone.
+  `--on-push` also deploys every push.
+- Full and hot deploys side by side: a new image (its build time, read from file times, or
+  `HOTPROD_IMAGE_VERSION`) wins over hot releases signed before it.
+- `next-hotprod deploy`: runs the release workflow with the gh CLI and waits until released.
+- `next-hotprod run` from a project root serves `.next/standalone` with static files copied in.
+
 ## 0.4.0
 
 - `HOTPROD_EVENTS_URL`: posts deploy events (live, failed and rolled back, refused, crashed; one post per server) to a

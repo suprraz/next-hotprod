@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { jsonLog, type EngineOptions } from "./engine.ts";
 import { webhookLogger } from "./events.ts";
+import { bakedDirFor, builtAt, readProjectSettings } from "./project.ts";
 import { parsePublicKeys } from "./manifest.ts";
 import { anyTrust, keyTrust, sigstoreTrust, type Trust } from "./trust/index.ts";
 import { folderSource, githubSource, urlSource, type Source } from "./sources/index.ts";
@@ -54,24 +55,36 @@ export function trustFromEnv(env: Env = process.env): Trust {
 /**
  * Engine options for `next-hotprod run`:
  *   PORT                 public port (default 3000)
- *   HOTPROD_BAKED_DIR    app to run with no release (default: current folder)
+ *   HOTPROD_BAKED_DIR    app to run with no release (default: current folder, or .next/standalone
+ *                        from a project root)
  *   HOTPROD_BAKED_ID     its release id (default "baked")
  *   HOTPROD_ROOT         releases and state.json (default ~/.next-hotprod/<app>)
  *   HOTPROD_HEALTH_PATH  default "/"
  *   HOTPROD_POLL_MS, HOTPROD_WATCH_MS, HOTPROD_SKEW_MS, HOTPROD_DRAIN_MS, HOTPROD_MIN_VERSION
+ *   HOTPROD_IMAGE_VERSION  when the baked app was built (default: its file times; 0 = ignore)
  *   HOTPROD_HOT_DEPLOYS    "off": the switch. Serve exactly the app in the image; fetch nothing
  *   HOTPROD_EVENTS_URL     webhook for deploy events (Slack incoming-webhook URLs work as is)
  */
-export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
+export function engineOptionsFromEnv(env: Env = process.env, cwd: string = process.cwd()): EngineOptions {
+  // Settings `next-hotprod init` put in package.json fill in whatever the environment leaves out.
+  const p = readProjectSettings(cwd);
+  env = {
+    ...(p.app ? { HOTPROD_APP: p.app } : {}),
+    ...(p.source ? { HOTPROD_SOURCE: p.source } : {}),
+    ...(p.identity && !env.HOTPROD_PUBLIC_KEYS ? { HOTPROD_SIGSTORE_IDENTITY: p.identity } : {}),
+    ...Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined && v !== "")),
+  };
   if (env.HOTPROD_SKEW_MIN_FREE) {
     console.warn("HOTPROD_SKEW_MIN_FREE is no longer supported and is ignored; set HOTPROD_SKEW_MS=0 to turn the skew window off");
   }
   if (env.HOTPROD_EVENTS_URL && !/^https?:\/\//.test(env.HOTPROD_EVENTS_URL)) {
     throw new Error("HOTPROD_EVENTS_URL must be an http(s) URL");
   }
+  const bakedDir = env.HOTPROD_BAKED_DIR || bakedDirFor(cwd);
   return {
     port: num(env.PORT) ?? 3000,
-    bakedDir: env.HOTPROD_BAKED_DIR || process.cwd(),
+    bakedDir,
+    imageVersion: num(env.HOTPROD_IMAGE_VERSION) ?? builtAt(bakedDir),
     bakedId: env.HOTPROD_BAKED_ID || "baked",
     releaseRoot: env.HOTPROD_ROOT || path.join(os.homedir(), ".next-hotprod", env.HOTPROD_APP || "app"),
     source: sourceFromEnv(env),

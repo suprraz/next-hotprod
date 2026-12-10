@@ -4,11 +4,21 @@ import fs from "node:fs";
 import { parseArgs } from "node:util";
 import { engineOptionsFromEnv, num, trustFromEnv } from "./config.ts";
 import { startEngine } from "./engine.ts";
+import { deploy } from "./deploy.ts";
+import { init } from "./init.ts";
 import { keygen } from "./keygen.ts";
 import { verifyEnvelope } from "./manifest.ts";
 import { pack } from "./pack.ts";
 
 const USAGE = `next-hotprod: signed, pull-based code swaps for self-hosted Next.js
+
+  next-hotprod init [--on-push] [--repo owner/repo] [--branch main] [--no-install]
+      Set up this Next.js project once: output: "standalone", a GitHub Actions workflow that
+      builds, signs and publishes releases, and settings in package.json. Your scripts are left
+      alone. --on-push: also deploy on every push (skip it if your host already deploys on push).
+
+  next-hotprod deploy [--no-wait]
+      Ship the deploy branch now: runs the workflow (with the gh CLI) and waits until released.
 
   next-hotprod keygen (--github [--repo owner/repo] | --out <file> | --print)
       Make an ed25519 key pair and print the public key (HOTPROD_PUBLIC_KEYS, for your servers).
@@ -29,14 +39,30 @@ const USAGE = `next-hotprod: signed, pull-based code swaps for self-hosted Next.
       Check a release against HOTPROD_PUBLIC_KEYS and/or HOTPROD_SIGSTORE_IDENTITY.
 
   next-hotprod run
-      Serve the app in HOTPROD_BAKED_DIR (default: current folder) on PORT, and swap in new signed
-      releases from HOTPROD_SOURCE. See the README for every variable.
+      Serve the app on PORT and swap in new signed releases. Run it from the project root (after
+      next build) or a standalone folder. Settings come from package.json "hotprod" (written by
+      init) and HOTPROD_* variables, which win. See docs/REFERENCE.md for every variable.
 `;
 
 async function main(argv: string[]) {
   const [cmd, ...rest] = argv;
   const env = process.env;
   switch (cmd) {
+    case "init": {
+      const { values: v } = parseArgs({
+        args: rest,
+        options: { repo: { type: "string" }, branch: { type: "string" }, "no-install": { type: "boolean" }, "on-push": { type: "boolean" } },
+      });
+      for (const line of init({ dir: process.cwd(), repo: v.repo, branch: v.branch, install: !v["no-install"], onPush: v["on-push"] })) {
+        console.log(line);
+      }
+      return;
+    }
+    case "deploy": {
+      const { values: v } = parseArgs({ args: rest, options: { "no-wait": { type: "boolean" } } });
+      for (const line of deploy(process.cwd(), { wait: !v["no-wait"] })) console.log(line);
+      return;
+    }
     case "keygen": {
       const { values: v } = parseArgs({
         args: rest,
