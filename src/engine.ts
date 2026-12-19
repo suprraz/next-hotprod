@@ -251,7 +251,11 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     if (c.kind === "last-good") dir = path.join(o.releaseRoot, c.id);
     if (offer) {
       try {
-        dir = await offer.install(o.releaseRoot);
+        // Files that didn't change are taken from what is already on disk: the live release, the
+        // last good one, and the baked app (so a fresh server writes only what changed since its image).
+        const good = state.good ? path.join(o.releaseRoot, state.good) : undefined;
+        const reuse = [current?.dir, good, o.bakedDir].filter((d): d is string => !!d);
+        dir = await offer.install(o.releaseRoot, { reuse, log: (msg, extra) => log("info", msg, extra) });
       } catch (e) {
         // Retried on the next polls; after three failed downloads it is marked bad. A problem with
         // this machine (disk full, unwritable folder) is not the release's fault and never counts.

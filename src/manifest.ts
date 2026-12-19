@@ -35,6 +35,19 @@ export interface Manifest {
   activateAt?: string;
   /** false: old pages must not reach the previous release after the swap (use for security fixes). */
   skew?: boolean;
+  /**
+   * `<id>.files.json`: every path with its sha256 (see files.ts). With it, a server builds the
+   * release from files it already has and downloads only what is missing. `sha256`/`size` above
+   * stay the full tarball, the fallback (and all that servers older than 0.5 read).
+   */
+  files?: Asset;
+  /** `<id>.delta.tgz`: only the files that changed since release `base`. */
+  delta?: Asset & { base: string };
+}
+
+export interface Asset {
+  sha256: string;
+  size: number;
 }
 
 export interface Envelope {
@@ -111,6 +124,10 @@ export function checkManifest(m: Manifest) {
   if (m.activateAt !== undefined && (typeof m.activateAt !== "string" || Number.isNaN(Date.parse(m.activateAt)))) throw bad("activateAt");
   if (m.skew !== undefined && typeof m.skew !== "boolean") throw bad("skew");
   if (m.commit !== undefined && (typeof m.commit !== "string" || !/^[0-9a-f]{7,64}$/.test(m.commit))) throw bad("commit");
+  const asset = (a: Partial<Asset> | undefined) =>
+    typeof a === "object" && a !== null && typeof a.sha256 === "string" && SHA256.test(a.sha256) && Number.isSafeInteger(a.size) && a.size! > 0;
+  if (m.files !== undefined && !asset(m.files)) throw bad("files");
+  if (m.delta !== undefined && (!m.files || !asset(m.delta) || typeof m.delta.base !== "string" || !ID.test(m.delta.base))) throw bad("delta");
 }
 
 export interface VerifyOptions {

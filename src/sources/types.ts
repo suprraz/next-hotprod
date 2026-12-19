@@ -1,5 +1,6 @@
 import type { Readable } from "node:stream";
 import type { Trust } from "../trust/types.ts";
+import type { InstallOptions } from "./install.ts";
 
 /**
  * A source answers one question: "what is the newest release?". Sources only ever pull; nothing
@@ -30,8 +31,11 @@ export interface Offer {
   skew?: boolean;
   /** Signed git commit the release was built from, if the publisher gave one. */
   commit?: string;
-  /** Download, verify and unpack into `<root>/<id>`; returns that folder. Reuses it if present. */
-  install(root: string): Promise<string>;
+  /**
+   * Download, verify and unpack into `<root>/<id>`; returns that folder. Reuses it if present.
+   * With `opts.reuse`, files already in those folders are reused when their signed hash matches.
+   */
+  install(root: string, opts?: InstallOptions): Promise<string>;
 }
 
 /** HTTP access a source needs; injectable for tests. */

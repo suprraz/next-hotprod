@@ -29,7 +29,7 @@ export function urlSource(base: string, opts: TrustOptions & { token?: string; f
       if (text === undefined || text === lastText) return undefined;
       // Remembered before verifying, so a bad release.json is reported once, not on every poll.
       lastText = text;
-      return verifiedOffer(text, opts, (id) => f.stream(join(`${id}.tgz`)));
+      return verifiedOffer(text, opts, (name) => f.stream(join(name)));
     },
     reset: forget,
   };
