@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Releases ship as diffs.** `pack` also writes `<id>.files.json` (every path with its sha256,
+  mode, size, or symlink target; its hash is signed into the manifest). With `--base <previous
+  files.json>` it writes `<id>.delta.tgz` with only the files that changed. A server builds the
+  new release from files it already has (the live release, the last good one, the baked app):
+  hardlinked when on the same filesystem and with the same mode, else copied. It downloads the
+  delta if that has every missing file, else the full tarball (still always published), writes
+  only the missing files, and checks every file's sha256 before the release goes live. A fresh
+  instance diffs against its own image, so it writes almost nothing. On a 24k-file test release:
+  first boot on unchanged code 0.4 s (full unpack 5.3 s), a 14% swap 1.3 s. Servers before this
+  version keep using the full tarball.
+- A timed-out or dropped download, or a 5xx/429 from the host, is never counted toward marking a
+  release bad; it is retried on the next poll.
 - No `tar` program needed: `pack` and unpacking use the bundled `tar` library, so slim images
   (distroless, App Runner, Alpine-minimal) work. A problem with the machine itself (disk full,
   read-only folder, missing program) no longer counts toward marking a release bad.

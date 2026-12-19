@@ -47,6 +47,8 @@ name publicly.
   image and fetches nothing, and needs no keys. Remove it to turn them back on.
 - **No tools needed in the image.** Unpacking uses no `tar` binary, so distroless and other slim
   images work.
+- **Releases ship as diffs.** Servers reuse unchanged files from what they already have, the baked
+  app included, and download and write only what changed; every file's hash is checked first.
 - **Setup is the 3 steps above**: one config line, one workflow file, one start command.
 
 ## More
