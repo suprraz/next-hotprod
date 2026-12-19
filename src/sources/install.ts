@@ -192,8 +192,10 @@ async function assemble(root: string, m: Manifest, list: FileList, open: OpenAss
       if (!st.isFile() || st.size !== e.size) continue;
       let linked = false;
       try {
-        // A hardlink shares the inode, so only when the mode is already right.
-        if ((st.mode & 0o777) === e.mode) {
+        // A hardlink shares the inode, so only when the mode is already right, and never under
+        // .next/server, where Next.js rewrites ISR pages in place: that would change the live
+        // release, the rollback target and the baked app together.
+        if ((st.mode & 0o777) === e.mode && !e.path.startsWith(".next/server/")) {
           try {
             fs.linkSync(src, dst);
             linked = true;

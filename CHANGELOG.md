@@ -6,7 +6,8 @@
   mode, size, or symlink target; its hash is signed into the manifest). With `--base <previous
   files.json>` it writes `<id>.delta.tgz` with only the files that changed. A server builds the
   new release from files it already has (the live release, the last good one, the baked app):
-  hardlinked when on the same filesystem and with the same mode, else copied. It downloads the
+  hardlinked when on the same filesystem and with the same mode, else copied
+  (always copied under `.next/server`, where ISR rewrites files in place). It downloads the
   delta if that has every missing file, else the full tarball (still always published), writes
   only the missing files, and checks every file's sha256 before the release goes live. A fresh
   instance diffs against its own image, so it writes almost nothing. On a 24k-file test release:

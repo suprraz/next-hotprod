@@ -98,6 +98,16 @@ describe("delta releases", () => {
     expect(await treeOf(d2)).toEqual(await treeOf(src2));
     // Unchanged files are hardlinks to the previous release.
     expect(fs.statSync(path.join(d2, "public/logo.svg")).ino).toBe(fs.statSync(path.join(d1, "public/logo.svg")).ino);
+    const src3 = build("r3");
+    // Except under .next/server, where ISR rewrites files in place: copied, never shared.
+    const isr = (d: string) => path.join(d, ".next/server/app/page.html");
+    fs.mkdirSync(path.dirname(isr(src3)), { recursive: true });
+    fs.writeFileSync(isr(src3), "<html/>");
+    await pack({ app: "demo", id: "r3", version: 3, privateKey: k.privateKey, outDir: out, dir: src3 });
+    const d3 = await (await channelOf(out).offer()).install(root);
+    const d4 = await (await channelOf(out).offer()).install(tmpdir(), { reuse: [d3] });
+    expect(fs.statSync(isr(d4)).ino).not.toBe(fs.statSync(isr(d3)).ino);
+    expect(fs.readFileSync(isr(d4), "utf8")).toBe("<html/>");
     expect(fs.readlinkSync(path.join(d2, "node_modules/alias.js"))).toBe("lib/index.js");
   });
 
