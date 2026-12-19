@@ -94,7 +94,7 @@ function transient(e: unknown): boolean {
   const err = e as { name?: string; code?: string; status?: number; cause?: { code?: string; name?: string } } | undefined;
   if (!err || typeof err !== "object") return false;
   if (err.name === "TimeoutError" || err.name === "AbortError" || err.cause?.name === "TimeoutError") return true;
-  if (typeof err.status === "number") return err.status >= 500 || err.status === 429;
+  if (typeof err.status === "number") return err.status >= 500 || err.status === 429 || err.status === 401 || err.status === 403; // rate limit or access, not the release
   const code = err.code ?? err.cause?.code;
   return typeof code === "string" && (NET_ERRORS.has(code) || code.startsWith("UND_ERR_"));
 }

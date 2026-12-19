@@ -141,7 +141,7 @@ releases but cannot make a server run its code. New sources are small; see
 | `HOTPROD_ROOT` | `~/.next-hotprod/<app>`, or `<system temp>/next-hotprod/<app>` when the home folder is missing or read-only | unpacked releases and `state.json`. Ephemeral is fine (a fresh instance fetches the newest release before serving); a persistent disk also keeps the replay protection across restarts (see How it works). |
 | `HOTPROD_HEALTH_PATH` | `/` | answers below 400 when the app is up |
 | `HOTPROD_POLL_MS` | `30000` | how often to check for a release |
-| `HOTPROD_FAST_POLL_MS` | `5000` | how often to check while a release is being built: GitHub source only, when the workflow creates the release, still empty, at the start of its run (as the example does). For 15 minutes at most per release; `0` = off |
+| `HOTPROD_FAST_POLL_MS` | `5000` | how often to check while a release is being built: GitHub source with `HOTPROD_TOKEN` only (unauthenticated polls count against GitHub's 60 an hour), when the workflow creates the release, still empty, at the start of its run (as the example does). For 15 minutes at most per release; `0` = off |
 | `HOTPROD_WATCH_MS` | `60000` | how long a new release is watched before it counts as good |
 | `HOTPROD_SKEW_MS` | `300000` | how long old pages keep reaching the old server; `0` = off |
 | `HOTPROD_DRAIN_MS` | `300000` | how long in-flight requests may take to finish on the old server |

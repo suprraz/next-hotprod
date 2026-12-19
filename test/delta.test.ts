@@ -189,6 +189,13 @@ describe("delta releases", () => {
       throw Object.assign(new Error("HTTP 503"), { status: 503 });
     });
     expect(isLocalError(await offer5xx.install(tmpdir()).catch((e) => e))).toBe(true);
+    // Rate limited, or the token lost access: the host's answer, not the release's fault.
+    for (const status of [401, 403]) {
+      const o = await verifiedOffer(text, trust, async () => {
+        throw Object.assign(new Error(`HTTP ${status}`), { status });
+      });
+      expect(isLocalError(await o.install(tmpdir()).catch((e) => e))).toBe(true);
+    }
     const offer404 = await verifiedOffer(text, trust, async () => {
       throw Object.assign(new Error("HTTP 404"), { status: 404 });
     });

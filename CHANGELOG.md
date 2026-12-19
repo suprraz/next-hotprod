@@ -15,6 +15,9 @@
   check every 5 s (`HOTPROD_FAST_POLL_MS`) instead of 30 s until it is published, for 15 minutes at
   most. Polls that find nothing new are free with a token (GitHub doesn't count 304s). A failed
   run deletes its empty release. Update your workflow to get this; the old one still works.
+  Fast polling needs `HOTPROD_TOKEN` (without one, GitHub counts every poll).
+- A 401 or 403 on a download (rate limited, or the token lost access) no longer counts toward
+  marking a release bad.
 
 ## 0.5.0
 

@@ -148,7 +148,7 @@ describe("githubSource", () => {
         return fs.createReadStream(path.join(dir, "r2.tgz"));
       },
     };
-    const s = githubSource("o/r", { app: "demo", trust: keyTrust([k.publicKey]), api: "https://api", fetcher });
+    const s = githubSource("o/r", { app: "demo", trust: keyTrust([k.publicKey]), api: "https://api", token: "t", fetcher });
     const offer = await s.poll();
     expect(offer).toMatchObject({ id: "r2", version: 2 });
     expect(fs.existsSync(path.join(await offer!.install(tmpdir()), "server.js"))).toBe(true);
@@ -163,7 +163,7 @@ describe("githubSource", () => {
       text: async (url) => (url.includes("/releases") ? JSON.stringify(list) : fs.readFileSync(path.join(dir, "release.json"), "utf8")),
       stream: async () => fs.createReadStream(path.join(dir, "r2.tgz")),
     };
-    const s = githubSource("o/r", { app: "demo", trust: keyTrust([k.publicKey]), api: "https://api", fetcher });
+    const s = githubSource("o/r", { app: "demo", trust: keyTrust([k.publicKey]), api: "https://api", token: "t", fetcher });
     expect(await s.poll()).toMatchObject({ id: "r2" });
     expect(s.pending!()).toBe("hotprod-r3");
     list = [r2];
@@ -172,6 +172,10 @@ describe("githubSource", () => {
     list = [{ tag_name: "hotprod-r1", draft: false, assets: [] }]; // the very first release, building
     expect(await s.poll()).toBeUndefined();
     expect(s.pending!()).toBe("hotprod-r1");
+    // Without a token, polls that find nothing new still count against GitHub's limit: never fast.
+    const anon = githubSource("o/r", { app: "demo", trust: keyTrust([k.publicKey]), api: "https://api", fetcher });
+    await anon.poll();
+    expect(anon.pending!()).toBeUndefined();
   });
 });
 

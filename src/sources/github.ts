@@ -69,6 +69,8 @@ export function githubSource(
       etag.value = undefined;
       lastText = undefined;
     },
-    pending: () => pending,
+    // Only with a token: unauthenticated requests count against GitHub's 60 an hour even when
+    // they answer 304, so polling every few seconds would lock the server out of its source.
+    pending: () => (opts.token ? pending : undefined),
   };
 }

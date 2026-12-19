@@ -94,7 +94,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ID: ${{ needs.announce.outputs.id }}
         run: |
-          gh release upload "hotprod-$ID" rel/* --repo "$GITHUB_REPOSITORY"
+          # release.json last: servers act on it as soon as it appears, so every file it names
+          # must already be there.
+          find rel -type f ! -name release.json -exec gh release upload "hotprod-$ID" --repo "$GITHUB_REPOSITORY" {} +
+          gh release upload "hotprod-$ID" rel/release.json --repo "$GITHUB_REPOSITORY"
           gh release edit "hotprod-$ID" --repo "$GITHUB_REPOSITORY" --title "hotprod $ID" --notes "Signed release of $GITHUB_SHA"
 
   # A failed or cancelled run removes its empty release, so servers stop checking fast at once.
@@ -108,4 +111,8 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           ID: ${{ needs.announce.outputs.id }}
-        run: gh release delete "hotprod-$ID" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+        # Only while it has no release.json: once that is up, servers may already run it.
+        run: |
+          if ! gh release view "hotprod-$ID" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx release.json; then
+            gh release delete "hotprod-$ID" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          fi
