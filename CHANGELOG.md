@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A full deploy no longer rewrites the image.** Set `HOTPROD_COMMIT` in the image to the commit
+  it was built from. At boot, if the newest release was signed with that commit, the server runs
+  the image as is: no download, no file check. Before, the two builds' files differed by their
+  `deploymentId`, so a fresh server rebuilt the release from its image file by file (13k files
+  took about 6 minutes on a small instance, close to the platform's health-check limit).
 - **`HOTPROD_BOOT`** tells the app whether it started while hotprod booted (`1`: a new instance or
   a full deploy) or later (`0`: a hot swap, or a restart after a crash), so a deploy notice need not
   guess from start times.

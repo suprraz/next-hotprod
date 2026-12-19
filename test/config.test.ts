@@ -12,6 +12,8 @@ describe("configuration from the environment", () => {
   it("reads the hot deploys switch in any case", () => {
     for (const v of ["off", "OFF", "False", " 0 "]) expect(engineOptionsFromEnv({ HOTPROD_HOT_DEPLOYS: v }).hotDeploys).toBe(false);
     expect(engineOptionsFromEnv({}).hotDeploys).toBeUndefined();
+    expect(engineOptionsFromEnv({ HOTPROD_COMMIT: " abc1234 " }).bakedCommit).toBe("abc1234");
+    expect(engineOptionsFromEnv({}).bakedCommit).toBeUndefined();
     expect(() => engineOptionsFromEnv({ HOTPROD_HOT_DEPLOYS: "disabled" })).toThrow();
   });
 
