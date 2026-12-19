@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - **Releases ship as diffs.** `pack` also writes `<id>.files.json` (every path with its sha256,
   mode, size, or symlink target; its hash is signed into the manifest). With `--base <previous
