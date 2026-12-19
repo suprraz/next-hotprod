@@ -32,7 +32,9 @@ signing key", and even they cannot make it go backwards.
    code again as a new version.
 7. **Not known bad**: releases that failed to start or failed their watch window are never retried.
 8. **Tarball**: downloaded to a temporary file, size and sha256 checked against the manifest,
-   and only then unpacked with `tar --no-same-owner` into a fresh folder.
+   and only then unpacked into a fresh folder by the bundled `tar` library (no `tar` program):
+   no owners from the archive, nothing outside the folder (absolute paths, `..`, links leading
+   out), and any such entry fails the whole release.
 
 ## Other properties
 

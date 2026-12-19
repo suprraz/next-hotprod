@@ -44,9 +44,12 @@ server next-hotprod run          proxy on PORT, your app on a private port behin
                                  drain the old app and stop it
 ```
 
-At boot the server checks the source first and opens its port only once the newest release is
-healthy, so a new instance never takes traffic on stale code, even behind a plain TCP health check. Only if the source can't be reached
-does it start the baked app, and it moves to the newest release on the next poll.
+At boot the server checks the source first and opens its port as soon as the newest release is
+healthy, so a new instance never takes traffic on stale code, even behind a plain TCP health check.
+The port opens a second or so after the app is up; the 60 s watch window then runs with traffic,
+so platforms with strict boot health checks (Railway, Render, Fly, App Runner) see a fast boot.
+If the release fails its watch, the server falls back to the baked app. Only if the source can't
+be reached does it start the baked app, and it moves to the newest release on the next poll.
 
 **Ephemeral disks** (App Runner, Fargate without a volume, autoscaled VMs): each instance downloads
 the newest release when it starts. What a persistent `HOTPROD_ROOT` adds is replay protection
@@ -124,17 +127,31 @@ releases but cannot make a server run its code. New sources are small; see
 | `PORT` | `3000` | public port; app servers use the next 99 ports |
 | `HOTPROD_BAKED_DIR` | current folder | the app to run when there is no release |
 | `HOTPROD_BAKED_ID` | `baked` | its release id in logs |
-| `HOTPROD_ROOT` | `~/.next-hotprod/<app>` | unpacked releases and `state.json`. Ephemeral is fine (a fresh instance fetches the newest release before serving); a persistent disk also keeps the replay protection across restarts (see How it works). |
+| `HOTPROD_ROOT` | `~/.next-hotprod/<app>`, or `<system temp>/next-hotprod/<app>` when the home folder is missing or read-only | unpacked releases and `state.json`. Ephemeral is fine (a fresh instance fetches the newest release before serving); a persistent disk also keeps the replay protection across restarts (see How it works). |
 | `HOTPROD_HEALTH_PATH` | `/` | answers below 400 when the app is up |
 | `HOTPROD_POLL_MS` | `30000` | how often to check for a release |
 | `HOTPROD_WATCH_MS` | `60000` | how long a new release is watched before it counts as good |
 | `HOTPROD_SKEW_MS` | `300000` | how long old pages keep reaching the old server; `0` = off |
 | `HOTPROD_DRAIN_MS` | `300000` | how long in-flight requests may take to finish on the old server |
 | `HOTPROD_EVENTS_URL` | | webhook for deploy events: a release went live, failed and rolled back, was refused, or a server crashed. Posts JSON with a `text` field, so a Slack incoming-webhook URL works as is. Swaps and rollbacks are always sent; a repeating error once an hour. Credentials and query strings are stripped from URLs. Each server posts its own events |
-| `HOTPROD_HOT_DEPLOYS` | `on` | `off`: the switch. Run exactly the app in the image (not a release left on disk) and fetch nothing, with the other settings left in place. Takes effect on restart |
+| `HOTPROD_HOT_DEPLOYS` | `on` | `off`: the switch. Run exactly the app in the image (not a release left on disk) and fetch nothing, with the other settings left in place; no keys needed. Takes effect on restart. With `HOTPROD_SOURCE` set but neither `HOTPROD_PUBLIC_KEYS` nor `HOTPROD_SIGSTORE_IDENTITY`, the server also runs just the app in the image, with a warning |
 | `HOTPROD_MIN_VERSION` | `0` | refuse anything older, even with no `state.json` |
 
 Logs are one JSON object per line on stdout (`"src":"hotprod"`).
+
+### What your app is told
+
+Each app process gets these environment variables, for example for a deploy notice:
+
+| Variable | |
+|---|---|
+| `HOTPROD_RELEASE_ID` | the release id it runs (`HOTPROD_RELEASE` is the same, kept for older apps) |
+| `HOTPROD_RELEASE_KIND` | `hot` for a release swapped in, `baked` for the app in the image (a full deploy) |
+| `HOTPROD_COMMIT` | the commit signed into the release (`pack --commit`); for the baked app, whatever the image set |
+| `HOTPROD_RELEASE_VERSION` | the signed version of a hot release |
+
+Wrapper scripts can find the CLI with `import.meta.resolve("next-hotprod/cli")` (or
+`require.resolve`), and the package's `package.json` at `next-hotprod/package.json`.
 
 ## `pack` options
 

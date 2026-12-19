@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { jsonLog, type EngineOptions } from "./engine.ts";
@@ -56,10 +57,14 @@ export function trustFromEnv(env: Env = process.env): Trust {
  *   PORT                 public port (default 3000)
  *   HOTPROD_BAKED_DIR    app to run with no release (default: current folder)
  *   HOTPROD_BAKED_ID     its release id (default "baked")
- *   HOTPROD_ROOT         releases and state.json (default ~/.next-hotprod/<app>)
+ *   HOTPROD_ROOT         releases and state.json (default ~/.next-hotprod/<app>, or the system
+ *                        temp folder when the home folder is missing or read-only)
  *   HOTPROD_HEALTH_PATH  default "/"
  *   HOTPROD_POLL_MS, HOTPROD_WATCH_MS, HOTPROD_SKEW_MS, HOTPROD_DRAIN_MS, HOTPROD_MIN_VERSION
- *   HOTPROD_HOT_DEPLOYS    "off": the switch. Serve exactly the app in the image; fetch nothing
+ *   HOTPROD_HOT_DEPLOYS    "off": the switch. Serve exactly the app in the image; fetch nothing,
+ *                          and no other HOTPROD_ setting is needed or checked
+ * With HOTPROD_SOURCE but no HOTPROD_PUBLIC_KEYS or HOTPROD_SIGSTORE_IDENTITY, it also serves just
+ * the app in the image, with a warning, rather than refusing to start.
  *   HOTPROD_EVENTS_URL     webhook for deploy events (Slack incoming-webhook URLs work as is)
  */
 export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
@@ -69,21 +74,66 @@ export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
   if (env.HOTPROD_EVENTS_URL && !/^https?:\/\//.test(env.HOTPROD_EVENTS_URL)) {
     throw new Error("HOTPROD_EVENTS_URL must be an http(s) URL");
   }
+  let hotDeploys = bool(env.HOTPROD_HOT_DEPLOYS);
+  let source: Source | null = null;
+  if (hotDeploys !== false && env.HOTPROD_SOURCE) {
+    if (!env.HOTPROD_PUBLIC_KEYS?.trim() && !env.HOTPROD_SIGSTORE_IDENTITY) {
+      jsonLog("warn", "HOTPROD_SOURCE is set but nobody may sign releases (set HOTPROD_PUBLIC_KEYS or HOTPROD_SIGSTORE_IDENTITY): serving the app in the image only", {});
+      // Exactly the app in the image, as with the switch: not a release left on disk either.
+      hotDeploys = false;
+    } else {
+      source = sourceFromEnv(env);
+    }
+  }
   return {
     port: num(env.PORT) ?? 3000,
     bakedDir: env.HOTPROD_BAKED_DIR || process.cwd(),
     bakedId: env.HOTPROD_BAKED_ID || "baked",
-    releaseRoot: env.HOTPROD_ROOT || path.join(os.homedir(), ".next-hotprod", env.HOTPROD_APP || "app"),
-    source: sourceFromEnv(env),
+    releaseRoot: env.HOTPROD_ROOT || defaultRoot(env.HOTPROD_APP || "app"),
+    source,
     healthPath: env.HOTPROD_HEALTH_PATH || undefined,
     pollMs: num(env.HOTPROD_POLL_MS),
     watchMs: num(env.HOTPROD_WATCH_MS),
     skewMs: num(env.HOTPROD_SKEW_MS),
     drainMs: num(env.HOTPROD_DRAIN_MS),
-    hotDeploys: bool(env.HOTPROD_HOT_DEPLOYS),
+    hotDeploys,
     log: env.HOTPROD_EVENTS_URL ? webhookLogger(env.HOTPROD_EVENTS_URL, env.HOTPROD_APP || "app", jsonLog) : undefined,
     minVersion: num(env.HOTPROD_MIN_VERSION),
   };
+}
+
+/**
+ * ~/.next-hotprod/<app>, unless the home folder is missing or read-only (common in containers):
+ * then the same under the system temp folder. Checks the nearest existing folder; creates nothing.
+ */
+export function defaultRoot(app: string, home: string | undefined = safeHomedir(), tmp = os.tmpdir()): string {
+  if (home) {
+    const preferred = path.join(home, ".next-hotprod", app);
+    if (writable(preferred)) return preferred;
+  }
+  return path.join(tmp, "next-hotprod", app);
+}
+
+function safeHomedir(): string | undefined {
+  try {
+    return os.homedir() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writable(dir: string): boolean {
+  for (let d = dir; ; d = path.dirname(d)) {
+    if (fs.existsSync(d)) {
+      try {
+        fs.accessSync(d, fs.constants.W_OK);
+        return fs.statSync(d).isDirectory();
+      } catch {
+        return false;
+      }
+    }
+    if (path.dirname(d) === d) return false;
+  }
 }
 
 export function num(v: string | undefined): number | undefined {

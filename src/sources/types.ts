@@ -28,6 +28,8 @@ export interface Offer {
   activateAt?: string;
   /** false: don't route old pages to the previous release (security fixes). */
   skew?: boolean;
+  /** Signed git commit the release was built from, if the publisher gave one. */
+  commit?: string;
   /** Download, verify and unpack into `<root>/<id>`; returns that folder. Reuses it if present. */
   install(root: string): Promise<string>;
 }

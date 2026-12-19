@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { generateKeyPair } from "../src/manifest.ts";
 import { keyTrust } from "../src/trust/index.ts";
 import { pack } from "../src/pack.ts";
-import { folderSource, githubSource, httpFetcher, urlSource, type Fetcher } from "../src/sources/index.ts";
+import * as tar from "tar";
+import { folderSource, githubSource, httpFetcher, installTarball, urlSource, type Fetcher } from "../src/sources/index.ts";
 import { fakeApp, tmpdir } from "./helpers.ts";
 
 const k = generateKeyPair();
@@ -23,6 +24,33 @@ async function release(id: string, version: number, app = "demo") {
 }
 
 describe("folderSource", () => {
+  it("unpacks without a tar program on the machine", async () => {
+    const dir = await release("r1", 1);
+    const offer = await folderSource(dir, { app: "demo", trust: keyTrust([k.publicKey]) }).poll();
+    const PATH = process.env.PATH;
+    process.env.PATH = "/nonexistent";
+    try {
+      const installed = await offer!.install(tmpdir());
+      expect(fs.existsSync(path.join(installed, "server.js"))).toBe(true);
+    } finally {
+      process.env.PATH = PATH;
+    }
+  });
+
+  it("refuses a release whose tarball writes outside its folder, and writes nothing there", async () => {
+    const base = tmpdir();
+    const src = path.join(base, "src");
+    fakeApp(src, "r1");
+    fs.writeFileSync(path.join(base, "evil.txt"), "pwned");
+    const tgz = path.join(base, "r1.tgz");
+    tar.createSync({ gzip: true, file: tgz, cwd: src, preservePaths: true }, [".", "../evil.txt"]);
+    const root = path.join(tmpdir(), "deep", "root");
+    await expect(installTarball(root, "r1", async () => fs.createReadStream(tgz))).rejects.toThrow();
+    expect(fs.existsSync(path.join(root, "evil.txt"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "..", "evil.txt"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "r1"))).toBe(false);
+  });
+
   it("offers a verified release and installs it after checking the hash", async () => {
     const dir = await release("r1", 1);
     const s = folderSource(dir, { app: "demo", trust: keyTrust([k.publicKey]) });
