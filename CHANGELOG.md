@@ -6,10 +6,12 @@
   (distroless, App Runner, Alpine-minimal) work. A problem with the machine itself (disk full,
   read-only folder, missing program) no longer counts toward marking a release bad.
 - At boot the port opens as soon as the first server is healthy, not after its 60 s watch window,
-  so stricter platform health checks (Railway, Render, Fly, App Runner) pass. The watch still runs.
+  so stricter platform health checks (Railway, Render, Fly, App Runner) pass. The watch still runs;
+  if it fails, the failing app keeps answering until the baked app is ready. A port that can't
+  open still fails the boot at once.
 - `HOTPROD_HOT_DEPLOYS=off` needs no keys, even with `HOTPROD_SOURCE` set. A source with no
   `HOTPROD_PUBLIC_KEYS` or `HOTPROD_SIGSTORE_IDENTITY` runs the baked app with a warning instead of
-  refusing to start.
+  refusing to start (like the switch: never a release left on disk).
 - `HOTPROD_ROOT` defaults to the system temp folder when the home folder is missing or read-only.
 - `exports` has `next-hotprod/cli` and `next-hotprod/package.json`.
 - The app gets `HOTPROD_RELEASE_ID`, `HOTPROD_RELEASE_KIND` (`hot` or `baked`), `HOTPROD_COMMIT`

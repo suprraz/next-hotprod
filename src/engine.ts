@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createProxy, type Proxy } from "./proxy.ts";
 import { portPool, startServer, type AppServer } from "./server.ts";
-import { prune, readReleaseInfo, type Offer, type Source } from "./sources/index.ts";
+import { isLocalError, prune, readReleaseInfo, type Offer, type Source } from "./sources/index.ts";
 import { loadState } from "./state.ts";
 
 /**
@@ -77,17 +77,6 @@ type Candidate =
   | { kind: "last-good"; id: string }
   | { kind: "baked" };
 
-/**
- * Errors that say something about this machine (disk full, read-only or missing folder, missing
- * program, too many open files), not about the release. They never count toward marking it bad.
- */
-const LOCAL_ERRORS = new Set(["ENOSPC", "EROFS", "EACCES", "EMFILE", "ENFILE", "EDQUOT"]);
-const isLocalError = (e: unknown) => {
-  const { code, syscall } = (e ?? {}) as { code?: unknown; syscall?: unknown };
-  if (typeof code !== "string") return false;
-  return LOCAL_ERRORS.has(code) || (code === "ENOENT" && typeof syscall === "string" && syscall.startsWith("spawn"));
-};
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
 export const jsonLog: Logger = (level, msg, extra = {}) => console.log(JSON.stringify({ level, src: "hotprod", msg, ...extra }));
@@ -119,6 +108,8 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   /** Servers inside their watch window: the watch, not the crash handler, deals with their exit. */
   const watching = new WeakSet<AppServer>();
   const downloadFailures = new Map<string, number>();
+  /** Failed its watch with no previous server to go back to: still routed while the baked app starts. */
+  const failing = new WeakSet<AppServer>();
   let current: AppServer | null = null;
   let stopped = false;
   let booted = false;
@@ -140,11 +131,16 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
    * Runner). The watch still runs, and a failure rolls back to the baked app as after any swap.
    */
   let listening: Promise<void> | undefined;
+  let listenError: unknown;
   function listen() {
     listening ??= new Promise<void>((resolve, reject) => {
-      proxy.server.once("error", reject);
+      const onError = (e: unknown) => {
+        listenError = e;
+        reject(e);
+      };
+      proxy.server.once("error", onError);
       proxy.server.listen(o.port, o.host ?? "0.0.0.0", () => {
-        proxy.server.off("error", reject);
+        proxy.server.off("error", onError);
         log("info", "listening", { port: o.port, release: current?.id });
         resolve();
       });
@@ -156,15 +152,15 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   function releaseEnv(id: string, dir: string): Record<string, string | undefined> {
     const baked = id === o.bakedId && dir === o.bakedDir;
     const info = baked ? undefined : readReleaseInfo(dir);
-    return {
+    const ids = {
       HOTPROD_RELEASE: id, // older name, kept
       HOTPROD_RELEASE_ID: id,
       // "baked": the app in the image (a full deploy); "hot": a release swapped in.
       HOTPROD_RELEASE_KIND: baked ? "baked" : "hot",
-      // For the baked app, whatever the image set (e.g. HOTPROD_COMMIT at build time) passes through.
-      HOTPROD_COMMIT: baked ? process.env.HOTPROD_COMMIT : info?.commit,
-      HOTPROD_RELEASE_VERSION: info?.version !== undefined ? String(info.version) : undefined,
     };
+    // For the baked app, whatever the image set (e.g. HOTPROD_COMMIT at build time) passes through.
+    if (baked) return ids;
+    return { ...ids, HOTPROD_COMMIT: info?.commit, HOTPROD_RELEASE_VERSION: info?.version !== undefined ? String(info.version) : undefined };
   }
 
   async function launch(id: string, dir: string): Promise<AppServer> {
@@ -185,6 +181,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   /** The live server died outside a watch window: restart it, else fall back to the baked code. */
   function onCrash(s: AppServer, code: number | null, signal: string | null) {
     if (stopped || s !== current || watching.has(s)) return;
+    if (failing.has(s)) return route(null); // already being replaced by the baked app
     log("error", "server exited", { release: s.id, code, signal });
     route(null);
     void enqueue(async () => {
@@ -271,8 +268,9 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
       if (offer.version !== undefined) state.accept(offer.version);
     }
 
-    // 3. start beside the current server
-    const prev = current;
+    // 3. start beside the current server (a failing one is replaced, never kept for rollback)
+    const replacing = current && failing.has(current) ? current : null;
+    const prev = replacing ? null : current;
     if (prev) await carryStatic(prev.dir, dir);
     let next: AppServer;
     try {
@@ -297,6 +295,16 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
 
     // 5. switch, keeping old pages on the old server (skew protection)
     route(next);
+    if (replacing) void retire(replacing);
+    if (!booted && listening) {
+      // At boot a port that can't open ends the boot here: never watch, or mark good, unseen code.
+      await listening.catch(() => {});
+      if (listenError) {
+        void retire(next);
+        route(null);
+        throw listenError;
+      }
+    }
     const pinned =
       skewMs > 0 && offer?.skew !== false && prev?.deploymentId && prev.deploymentId !== next.deploymentId
         ? prev.deploymentId
@@ -310,15 +318,28 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     if (!ok) {
       log("error", "new release failed after going live; rolling back", { release: id, previous: prev?.id });
       fail();
-      void retire(next);
       if (pinned) proxy.pin(pinned, null);
       if (prev && !prev.dead) {
+        void retire(next);
         route(prev);
         return log("info", "rolled back", { release: prev.id });
       }
-      route(null);
-      if (c.kind === "baked") throw new Error(`baked code (${id}) failed after going live`);
-      return swapTo({ kind: "baked" });
+      if (c.kind === "baked") {
+        void retire(next);
+        route(null);
+        throw new Error(`baked code (${id}) failed after going live`);
+      }
+      // Nothing to go back to (at boot, say): unless it is dead, the failing server keeps answering
+      // until the baked app is ready, rather than the open port answering nothing.
+      failing.add(next);
+      if (next.dead) route(null);
+      try {
+        return await swapTo({ kind: "baked" });
+      } catch (e) {
+        if (current === next) route(null);
+        void retire(next);
+        throw e;
+      }
     }
 
     // 7. commit
@@ -385,8 +406,14 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   // Boot: newest release, else the last good one, else the baked code. The public port opens as
   // soon as one of them is healthy and routed to (see listen), so even a plain TCP health check
   // never sends traffic too early, and its watch window runs with the port already open.
+  const bootFailed = async () => {
+    if (!listenError) return;
+    await stop();
+    throw listenError;
+  };
   if (source) await check();
-  else if (hotDeploysOff) log("warn", "hot deploys off (HOTPROD_HOT_DEPLOYS=off): serving the app in the image", {});
+  else if (hotDeploysOff) log("warn", "hot deploys off: serving the app in the image", {});
+  await bootFailed();
   const good = state.good;
   if (!current && !hotDeploysOff && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js"))) {
     try {
@@ -394,6 +421,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     } catch (e) {
       log("error", "last good release failed to start", { release: good, err: String(e) });
     }
+    await bootFailed();
   }
   if (!current) {
     try {

@@ -74,11 +74,13 @@ export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
   if (env.HOTPROD_EVENTS_URL && !/^https?:\/\//.test(env.HOTPROD_EVENTS_URL)) {
     throw new Error("HOTPROD_EVENTS_URL must be an http(s) URL");
   }
-  const hotDeploys = bool(env.HOTPROD_HOT_DEPLOYS);
+  let hotDeploys = bool(env.HOTPROD_HOT_DEPLOYS);
   let source: Source | null = null;
   if (hotDeploys !== false && env.HOTPROD_SOURCE) {
     if (!env.HOTPROD_PUBLIC_KEYS?.trim() && !env.HOTPROD_SIGSTORE_IDENTITY) {
       jsonLog("warn", "HOTPROD_SOURCE is set but nobody may sign releases (set HOTPROD_PUBLIC_KEYS or HOTPROD_SIGSTORE_IDENTITY): serving the app in the image only", {});
+      // Exactly the app in the image, as with the switch: not a release left on disk either.
+      hotDeploys = false;
     } else {
       source = sourceFromEnv(env);
     }

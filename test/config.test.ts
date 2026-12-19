@@ -44,7 +44,7 @@ describe("configuration from the environment", () => {
   });
 
   it("with a source but nobody trusted to sign, runs the baked app instead of refusing to start", () => {
-    expect(engineOptionsFromEnv({ HOTPROD_SOURCE: "github:o/r", HOTPROD_APP: "demo" }).source).toBeNull();
+    expect(engineOptionsFromEnv({ HOTPROD_SOURCE: "github:o/r", HOTPROD_APP: "demo" })).toMatchObject({ source: null, hotDeploys: false });
     expect(engineOptionsFromEnv({ ...base, HOTPROD_SOURCE: "github:o/r" }).source).not.toBeNull();
   });
 
