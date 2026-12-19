@@ -17,8 +17,11 @@ const USAGE = `next-hotprod: signed, pull-based code swaps for self-hosted Next.
       --print writes it to stdout.
 
   next-hotprod pack --app <name> --id <id> (--next <project> | --dir <folder> | --tarball <file>)
-                    [--version <n>] [--commit <sha>] [--expires-days 30] [--activate-in <seconds>] [--no-skew] [--keyless] [--out release]
-      Write <out>/<id>.tgz and the signed <out>/release.json. Signing key: HOTPROD_SIGNING_KEY.
+                    [--version <n>] [--commit <sha>] [--expires-days 30] [--activate-in <seconds>] [--no-skew] [--keyless] [--base <previous files.json or folder>] [--out release]
+      Write <out>/<id>.tgz, <out>/<id>.files.json (every file's sha256) and the signed
+      <out>/release.json. Signing key: HOTPROD_SIGNING_KEY. Publish every file in <out>.
+      --base: the previous release's <id>.files.json; also writes <out>/<id>.delta.tgz with only
+      the files that changed, so servers download and write just those.
       --activate-in: every server starts the release when it sees it, but switches traffic to it
       only this many seconds after signing, so a fleet switches together.
       --no-skew: old pages don't keep reaching the previous release (use for security fixes).
@@ -62,6 +65,7 @@ async function main(argv: string[]) {
           next: { type: "string" },
           dir: { type: "string" },
           tarball: { type: "string" },
+          base: { type: "string" },
           out: { type: "string", default: "release" },
         },
       });
@@ -82,8 +86,9 @@ async function main(argv: string[]) {
         nextProject: v.next,
         dir: v.dir,
         tarball: v.tarball,
+        base: v.base,
       });
-      console.log(JSON.stringify({ tarball: r.tarball, envelope: r.envelope, ...r.manifest }, null, 2));
+      console.log(JSON.stringify({ tarball: r.tarball, files: r.files, delta: r.delta, envelope: r.envelope, ...r.manifest }, null, 2));
       return;
     }
     case "verify": {

@@ -20,7 +20,11 @@ export function folderSource(dir: string, opts: TrustOptions): Source {
       }
       if (text === lastText) return undefined;
       lastText = text;
-      return verifiedOffer(text, opts, async (id) => fs.createReadStream(path.join(dir, `${id}.tgz`)));
+      return verifiedOffer(text, opts, async (name) => {
+        // Opened before returning, so a missing file is an error here, not a stream error later.
+        const fh = await fs.promises.open(path.join(dir, name));
+        return fh.createReadStream();
+      });
     },
     reset() {
       lastText = undefined;

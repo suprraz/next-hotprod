@@ -23,7 +23,7 @@ Keep the code runnable that way: relative imports end in `.ts`, and only erasabl
 
 ## Adding a release source
 
-A source finds the newest `release.json` and opens a tarball by id. Verification is shared, so a
+A source finds the newest `release.json` and opens the files published beside it by name. Verification is shared, so a
 new source is mostly API calls. Implement `Source` from `src/sources/types.ts`:
 
 ```ts
@@ -37,8 +37,9 @@ export function mySource(where: string, opts: TrustOptions & { token?: string })
       const text = await http.text(`${where}/release.json`);
       if (text === undefined || text === last) return undefined; // unchanged
       last = text;
-      // Verifies signature, app and expiry; install() checks the tarball's hash.
-      return verifiedOffer(text, opts, (id) => http.stream(`${where}/${id}.tgz`));
+      // Verifies signature, app and expiry; install() checks each download's hash. The callback
+      // gets a file name (`<id>.tgz`, `<id>.files.json`, `<id>.delta.tgz`), not the release id.
+      return verifiedOffer(text, opts, (name) => http.stream(`${where}/${name}`));
     },
     reset() {
       last = undefined;

@@ -52,9 +52,9 @@ export function githubSource(
       }
       if (text === undefined || text === lastText) return undefined;
       lastText = text;
-      return verifiedOffer(text, opts, (id) => {
-        const a = asset(`${id}.tgz`);
-        if (!a) throw new Error(`release ${rel.tag_name} has no ${id}.tgz`);
+      return verifiedOffer(text, opts, async (name) => {
+        const a = asset(name);
+        if (!a) throw new Error(`release ${rel.tag_name} has no ${name}`);
         return raw.stream(a.url);
       });
     },

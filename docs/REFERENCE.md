@@ -23,21 +23,31 @@ Without the example workflow, the CI steps are:
 ```sh
 ID=$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}
 NEXT_DEPLOYMENT_ID=$ID npm run build
-npx next-hotprod pack --keyless --app my-app --id $ID --next . --out rel   # or HOTPROD_SIGNING_KEY=...
-gh release create hotprod-$ID rel/$ID.tgz rel/release.json --latest=false
+# The previous release's file list, so pack can add a delta (optional; skipped if missing).
+PREV=$(gh release list --json tagName --jq '[.[] | select(.tagName | startswith("hotprod-"))][0].tagName')
+[ -n "$PREV" ] && gh release download "$PREV" --pattern '*.files.json' --dir base || true
+npx next-hotprod pack --keyless --app my-app --id $ID --next . --base base --out rel   # or HOTPROD_SIGNING_KEY=...
+gh release create hotprod-$ID rel/* --latest=false
 ```
 
 ## How it works
 
 ```
 CI     build job (no secrets)    next build -> tarball
-       publish job (signing key) release.json: ed25519 over {app, id, version, sha256, size, expires}
-                                 -> GitHub Release hotprod-<id>: <id>.tgz + release.json
+       publish job (signing key) release.json: ed25519 over {app, id, version, sha256, size, expires,
+                                 and the sha256 of the file list and the delta}
+                                 -> GitHub Release hotprod-<id>: <id>.tgz (whole release),
+                                    <id>.files.json (every file's sha256), <id>.delta.tgz (changed
+                                    files only, with --base), release.json
 
 server next-hotprod run          proxy on PORT, your app on a private port behind it
        every 30 s                poll the source (ETags; unchanged answers cost nothing)
                                  verify signature, app, expiry; refuse old versions
-                                 download, check sha256 and size, then unpack
+                                 download the file list, check its signed sha256
+                                 reuse files already on disk (live release, last good, baked app)
+                                 download the delta (or the full tarball if the delta lacks a
+                                 file), check its sha256, unpack only the missing files
+                                 check every file's sha256
                                  start the new app beside the old one, wait until healthy
                                  route new requests to it
                                  watch it for 60 s; on a crash or 3 failed health checks, route back
@@ -164,6 +174,15 @@ Wrapper scripts can find the CLI with `import.meta.resolve("next-hotprod/cli")` 
 | `--activate-in <s>` | synchronized switch for several servers, see below |
 | `--no-skew` | for security fixes: old pages stop reaching the old code at once |
 | `--keyless` | sign with Sigstore using CI's identity; with `HOTPROD_SIGNING_KEY` set too, signs both ways |
+| `--base <file or dir>` | the previous release's `<id>.files.json` (or a folder with one): also write `<id>.delta.tgz` with only the changed files. Missing: no delta, a warning. |
+
+`pack` writes `<id>.tgz`, `<id>.files.json`, `release.json` and, with `--base`, `<id>.delta.tgz`
+into `--out`. Publish all of them. Servers take unchanged files from what is on disk, hardlinked
+when on the same filesystem and with the same mode, otherwise copied. A hardlinked file is shared
+between releases, so a file the app rewrites in place (an ISR page under `.next/server/app`)
+changes in all of them; the next install notices the hash change and fetches that file again.
+A fresh server whose image already holds exactly the release's files runs the image as is and
+writes nothing.
 
 ## Old pages after a swap
 

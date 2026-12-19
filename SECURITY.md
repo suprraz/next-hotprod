@@ -35,6 +35,12 @@ signing key", and even they cannot make it go backwards.
    and only then unpacked into a fresh folder by the bundled `tar` library (no `tar` program):
    no owners from the archive, nothing outside the folder (absolute paths, `..`, links leading
    out), and any such entry fails the whole release.
+9. **File list and delta** (releases with `files` in the manifest): `<id>.files.json` and
+   `<id>.delta.tgz` are checked against their signed sha256 and size like the tarball. The list's
+   paths are relative, unique, without `.` or `..`, every parent is a folder in the list (so no
+   path goes through a symlink), and symlinks are relative and stay inside the release. Files are
+   reused from disk or unpacked from a tarball only at listed paths, and every file's sha256 is
+   checked before the release can run. An unusable list falls back to the full tarball.
 
 ## Other properties
 
