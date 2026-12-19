@@ -200,6 +200,21 @@ full page load of the new release. The previous release's `/_next/static` files 
 The cost is two app servers in memory for that window. Anyone can send an old `x-deployment-id`,
 so for a security fix sign the release with `--no-skew`.
 
+## Full deploys (a new image)
+
+When you also ship a new image, tell it which commit it holds, so a fresh server runs it as is
+instead of comparing it with the newest release file by file:
+
+```dockerfile
+ARG COMMIT
+ENV HOTPROD_COMMIT=$COMMIT
+```
+
+and build with `docker build --build-arg COMMIT=$(git rev-parse HEAD) .` (in GitHub Actions,
+`--build-arg COMMIT=${{ github.sha }}`). The release must be packed with the same commit
+(`pack --commit`, as the example workflow does). Your app sees `HOTPROD_BOOT=1` when it starts
+this way, so a deploy notice can tell a full deploy from a hot swap.
+
 ## Several servers
 
 Each server polls and swaps on its own, so for a few seconds some run the new release and some

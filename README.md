@@ -49,7 +49,8 @@ name publicly.
 - **No tools needed in the image.** Unpacking uses no `tar` binary, so distroless and other slim
   images work.
 - **Rebuilding the image too?** Set `HOTPROD_COMMIT` in it to the commit it was built from. A new
-  instance then runs the image as is when it matches the newest release, with nothing to fetch.
+  instance then runs the image as is when it matches the newest release, with nothing to fetch
+  ([two lines in your Dockerfile](docs/REFERENCE.md#full-deploys-a-new-image)).
 - **Releases ship as diffs.** Servers reuse unchanged files from what they already have, the baked
   app included, and download and write only what changed; every file's hash is checked first.
 - **Setup is the 3 steps above**: one config line, one workflow file, one start command.
