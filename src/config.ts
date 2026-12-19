@@ -57,8 +57,6 @@ export function trustFromEnv(env: Env = process.env): Trust {
  *   PORT                 public port (default 3000)
  *   HOTPROD_BAKED_DIR    app to run with no release (default: current folder)
  *   HOTPROD_BAKED_ID     its release id (default "baked")
- *   HOTPROD_COMMIT       the commit the image was built from: at boot, a release signed with the
- *                        same commit runs from the image as is
  *   HOTPROD_ROOT         releases and state.json (default ~/.next-hotprod/<app>, or the system
  *                        temp folder when the home folder is missing or read-only)
  *   HOTPROD_HEALTH_PATH  default "/"
@@ -91,7 +89,6 @@ export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
     port: num(env.PORT) ?? 3000,
     bakedDir: env.HOTPROD_BAKED_DIR || process.cwd(),
     bakedId: env.HOTPROD_BAKED_ID || "baked",
-    bakedCommit: env.HOTPROD_COMMIT?.trim() || undefined,
     releaseRoot: env.HOTPROD_ROOT || defaultRoot(env.HOTPROD_APP || "app"),
     source,
     healthPath: env.HOTPROD_HEALTH_PATH || undefined,

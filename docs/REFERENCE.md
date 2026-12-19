@@ -137,7 +137,6 @@ releases but cannot make a server run its code. New sources are small; see
 | `PORT` | `3000` | public port; app servers use the next 99 ports |
 | `HOTPROD_BAKED_DIR` | current folder | the app to run when there is no release |
 | `HOTPROD_BAKED_ID` | `baked` | its release id in logs |
-| `HOTPROD_COMMIT` | | the git commit the image was built from (e.g. `ARG COMMIT` + `ENV HOTPROD_COMMIT=$COMMIT` in the Dockerfile). At boot, a release signed with the same commit (`pack --commit`) runs from the image as is: nothing is downloaded or checked, even when the two builds' files differ (each build has its own `deploymentId`). Full or abbreviated ids, at least 7 digits |
 | `HOTPROD_ROOT` | `~/.next-hotprod/<app>`, or `<system temp>/next-hotprod/<app>` when the home folder is missing or read-only | unpacked releases and `state.json`. Ephemeral is fine (a fresh instance fetches the newest release before serving); a persistent disk also keeps the replay protection across restarts (see How it works). |
 | `HOTPROD_HEALTH_PATH` | `/` | answers below 400 when the app is up |
 | `HOTPROD_POLL_MS` | `30000` | how often to check for a release |
@@ -185,8 +184,7 @@ when on the same filesystem and with the same mode, otherwise copied. A hardlink
 between releases, so a file the app rewrites in place (an ISR page under `.next/server/app`)
 changes in all of them; the next install notices the hash change and fetches that file again.
 A fresh server whose image already holds exactly the release's files runs the image as is and
-writes nothing. So does one whose image was built from the release's commit, when the image sets
-`HOTPROD_COMMIT`; without it, a full deploy diffs its image against the release file by file.
+writes nothing.
 
 ## Old pages after a swap
 
@@ -202,18 +200,13 @@ so for a security fix sign the release with `--no-skew`.
 
 ## Full deploys (a new image)
 
-When you also ship a new image, tell it which commit it holds, so a fresh server runs it as is
-instead of comparing it with the newest release file by file:
-
-```dockerfile
-ARG COMMIT
-ENV HOTPROD_COMMIT=$COMMIT
-```
-
-and build with `docker build --build-arg COMMIT=$(git rev-parse HEAD) .` (in GitHub Actions,
-`--build-arg COMMIT=${{ github.sha }}`). The release must be packed with the same commit
-(`pack --commit`, as the example workflow does). Your app sees `HOTPROD_BOOT=1` when it starts
-this way, so a deploy notice can tell a full deploy from a hot swap.
+When you also ship a new image, build the app once and put that same build in both the image and
+the release (for example, build the image from the release's tarball, or pack the release from the
+folder you copy into the image). A fresh server then finds the image identical to the newest
+release and runs it as is, with nothing to fetch or copy, and every server runs the same build.
+Two separate builds of one commit differ (each has its own `deploymentId`), so a fresh server would
+rebuild the release from its image file by file. Your app sees `HOTPROD_BOOT=1` when it starts at
+boot, so a deploy notice can tell a full deploy from a hot swap.
 
 ## Several servers
 

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { sameCommit, startEngine, type Engine } from "../src/engine.ts";
+import { startEngine, type Engine } from "../src/engine.ts";
 import { generateKeyPair } from "../src/manifest.ts";
 import { pack } from "../src/pack.ts";
 import { folderSource } from "../src/sources/index.ts";
@@ -28,7 +28,7 @@ function channel() {
   };
 }
 
-async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0, bakedMode: Mode = "ok", watchMs = 1_500, bakedCommit?: string) {
+async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0, bakedMode: Mode = "ok", watchMs = 1_500) {
   const baked = tmpdir();
   fakeApp(baked, "baked", bakedMode);
   const port = freePort();
@@ -38,7 +38,6 @@ async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0,
     host: "127.0.0.1",
     bakedDir: baked,
     bakedId: "baked",
-    bakedCommit,
     releaseRoot: root,
     source: folderSource(ch.dir, { app: "demo", trust: keyTrust([k.publicKey]) }),
     pollMs: 3_600_000,
@@ -285,33 +284,6 @@ describe("engine", () => {
     expect(JSON.parse((await get(again.port, "/env")).body)).toMatchObject({ HOTPROD_RELEASE_ID: "r1", HOTPROD_COMMIT: "abc1234", HOTPROD_BOOT: "1" });
   });
 
-  it("at boot, a release built from the image's commit runs from the image, even if its files differ", async () => {
-    const ch = channel();
-    // Same commit, different build: r1's files (its deploymentId) are not the image's.
-    await ch.publish("r1", 1, "ok", undefined, "abc1234def");
-    const { engine, port, logs, root } = await boot(ch, tmpdir(), 0, "ok", 500, "ABC1234");
-    expect((await get(port)).body).toBe("baked"); // the image's code
-    expect(logs.some((l) => l.startsWith("release has the image's commit"))).toBe(true);
-    expect(fs.existsSync(path.join(root, "r1"))).toBe(false); // nothing fetched or written
-    expect(JSON.parse((await get(port, "/env")).body)).toMatchObject({
-      HOTPROD_RELEASE_ID: "r1",
-      HOTPROD_RELEASE_KIND: "hot",
-      HOTPROD_COMMIT: "abc1234def",
-      HOTPROD_RELEASE_VERSION: "1",
-      HOTPROD_BOOT: "1",
-    });
-    await ch.publish("r2", 2, "ok", undefined, "abc1234def");
-    await engine.check();
-    expect((await get(port)).body).toBe("r2"); // after boot, a matching commit is installed as usual
-  });
-
-  it("at boot, a release from another commit is installed as usual", async () => {
-    const ch = channel();
-    await ch.publish("r1", 1, "ok", undefined, "fff0000");
-    const { port, logs } = await boot(ch, tmpdir(), 0, "ok", 500, "abc1234");
-    expect((await get(port)).body).toBe("r1");
-    expect(logs.some((l) => l.startsWith("release has the image's commit"))).toBe(false);
-  });
 
   it("at boot, a port that can't open fails at once and marks nothing good", async () => {
     const ch = channel();
@@ -398,17 +370,6 @@ describe("engine", () => {
   });
 });
 
-describe("sameCommit", () => {
-  it("matches full and abbreviated ids, in any case, and nothing else", () => {
-    expect(sameCommit("abc1234", "ABC1234def0")).toBe(true);
-    expect(sameCommit("abc1234def0", "abc1234")).toBe(true);
-    expect(sameCommit("abc1234", "abc1235")).toBe(false);
-    expect(sameCommit("abc123", "abc123")).toBe(false); // too short to mean one commit
-    expect(sameCommit(undefined, "abc1234")).toBe(false);
-    expect(sameCommit("abc1234", "")).toBe(false);
-    expect(sameCommit("main", "main")).toBe(false);
-  });
-});
 
 describe("fast polling", () => {
   it("polls every fastPollMs while the source says a release is being built, then goes back", async () => {
