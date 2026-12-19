@@ -354,12 +354,17 @@ describe("engine", () => {
     });
     engines.push(engine);
     expect((await get(port)).body).toBe("r1");
-    expect(logs.find((l) => l.startsWith("release installed"))).toMatch(/"linked":5[23],"copied":0,"downloaded":0,"from":"none"/);
+    // The image already holds r1 exactly: it runs from there, and nothing is written.
+    expect(logs.some((l) => l.startsWith("release matches the app in the image"))).toBe(true);
+    expect(logs.some((l) => l.startsWith("release installed"))).toBe(false);
+    expect(JSON.parse((await get(port, "/env")).body)).toMatchObject({ HOTPROD_RELEASE_ID: "r1", HOTPROD_RELEASE_KIND: "hot" });
 
     fakeApp(app, "r2");
     await pack({ app: "demo", id: "r2", version: 2, privateKey: k.privateKey, outDir: ch.dir, dir: app, base: r1.files });
     await engine.check();
     expect((await get(port)).body).toBe("r2");
     expect(logs.filter((l) => l.startsWith("release installed")).at(-1)).toMatch(/"downloaded":2,"from":"delta"/);
+    // Static files already linked from the previous release are left alone (no same-file copy).
+    expect(logs.some((l) => l.startsWith("could not keep previous static files"))).toBe(false);
   });
 });

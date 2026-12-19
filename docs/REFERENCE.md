@@ -178,9 +178,11 @@ Wrapper scripts can find the CLI with `import.meta.resolve("next-hotprod/cli")` 
 
 `pack` writes `<id>.tgz`, `<id>.files.json`, `release.json` and, with `--base`, `<id>.delta.tgz`
 into `--out`. Publish all of them. Servers take unchanged files from what is on disk, hardlinked
-when on the same filesystem and with the same mode, otherwise copied. Files under `.next/server`
-are always copied: Next.js rewrites ISR pages there in place, which would otherwise change the
-previous release and the baked app too.
+when on the same filesystem and with the same mode, otherwise copied. A hardlinked file is shared
+between releases, so a file the app rewrites in place (an ISR page under `.next/server/app`)
+changes in all of them; the next install notices the hash change and fetches that file again.
+A fresh server whose image already holds exactly the release's files runs the image as is and
+writes nothing.
 
 ## Old pages after a swap
 

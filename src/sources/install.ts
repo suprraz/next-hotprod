@@ -63,6 +63,11 @@ export interface InstallOptions {
    * live release, the last good one and the baked app.
    */
   reuse?: string[];
+  /**
+   * A folder to run as is when it already holds every file of the release, byte for byte (extra
+   * files are fine): the baked app at boot. Then nothing is written and that folder is returned.
+   */
+  asIs?: string;
   log?: (msg: string, extra?: Record<string, unknown>) => void;
 }
 
@@ -154,7 +159,33 @@ async function installRelease(root: string, m: Manifest, open: OpenAsset, opts: 
   } finally {
     await fs.promises.rm(listFile, { force: true }).catch(() => {});
   }
+  if (opts.asIs && (await holdsRelease(opts.asIs, list))) {
+    opts.log?.("release matches the app in the image; running it as is", { release: m.id, files: list.entries.length });
+    return opts.asIs;
+  }
   return assemble(root, m, list, open, opts, stamp);
+}
+
+/** True if every entry of `list` is in `dir` with the same type, size and sha256 (or link target). */
+async function holdsRelease(dir: string, list: FileList): Promise<boolean> {
+  const differs = new Error("differs");
+  try {
+    // Cheap checks first, so a different release costs a few lstat calls, not a full read.
+    await eachFile(list.entries, (e) => {
+      const st = fs.lstatSync(path.join(dir, e.path));
+      const ok =
+        e.type === "dir" ? st.isDirectory() :
+        e.type === "symlink" ? st.isSymbolicLink() && fs.readlinkSync(path.join(dir, e.path)) === e.link :
+        st.isFile() && st.size === e.size;
+      if (!ok) throw differs;
+    });
+    await eachFile(list.entries, async (e) => {
+      if (e.type === "file" && (await hashFile(path.join(dir, e.path), e.size)) !== e.sha256) throw differs;
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const TAR_FILE_TYPES = new Set(["File", "OldFile", "ContiguousFile"]);
@@ -192,10 +223,10 @@ async function assemble(root: string, m: Manifest, list: FileList, open: OpenAss
       if (!st.isFile() || st.size !== e.size) continue;
       let linked = false;
       try {
-        // A hardlink shares the inode, so only when the mode is already right, and never under
-        // .next/server, where Next.js rewrites ISR pages in place: that would change the live
-        // release, the rollback target and the baked app together.
-        if ((st.mode & 0o777) === e.mode && !e.path.startsWith(".next/server/")) {
+        // A hardlink shares the inode, so only when the mode is already right. Files the app
+        // rewrites in place (ISR pages) then change in every release sharing them; the next
+        // install re-hashes and fetches any that no longer match.
+        if ((st.mode & 0o777) === e.mode) {
           try {
             fs.linkSync(src, dst);
             linked = true;

@@ -3,6 +3,7 @@ import path from "node:path";
 import { createProxy, type Proxy } from "./proxy.ts";
 import { portPool, startServer, type AppServer } from "./server.ts";
 import { isLocalError, prune, readReleaseInfo, type Offer, type Source } from "./sources/index.ts";
+import { eachFile } from "./files.ts";
 import { loadState } from "./state.ts";
 
 /**
@@ -111,6 +112,8 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   /** Failed its watch with no previous server to go back to: still routed while the baked app starts. */
   const failing = new WeakSet<AppServer>();
   let current: AppServer | null = null;
+  /** Signed facts about releases this process installed, for ones that run from the image's folder. */
+  const infos = new Map<string, { commit?: string; version?: number }>();
   let stopped = false;
   let booted = false;
   let timer: NodeJS.Timeout | undefined;
@@ -151,7 +154,8 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   /** What the app is told about itself; commit and kind are what a deploy notice needs. */
   function releaseEnv(id: string, dir: string): Record<string, string | undefined> {
     const baked = id === o.bakedId && dir === o.bakedDir;
-    const info = baked ? undefined : readReleaseInfo(dir);
+    // A release run straight from the image's folder (it matched) has no info file there.
+    const info = baked ? undefined : dir === o.bakedDir ? infos.get(id) : readReleaseInfo(dir);
     const ids = {
       HOTPROD_RELEASE: id, // older name, kept
       HOTPROD_RELEASE_ID: id,
@@ -215,13 +219,26 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     return !s.dead && fails < 3;
   }
 
-  /** Keep the previous release's hashed /_next/static files, for browsers still on old pages. */
+  /**
+   * Keep the previous release's hashed /_next/static files, for browsers still on old pages. Adds
+   * only files the new release lacks (hardlinked, else copied); never writes into the image's folder.
+   */
   async function carryStatic(from: string, to: string) {
+    if (to === o.bakedDir) return;
+    const src = path.join(from, ".next/static");
+    const dst = path.join(to, ".next/static");
     try {
-      await fs.promises.cp(path.join(from, ".next/static"), path.join(to, ".next/static"), {
-        recursive: true,
-        force: false,
-        errorOnExist: false,
+      const files = (await fs.promises.readdir(src, { recursive: true, withFileTypes: true })).filter((d) => d.isFile());
+      await eachFile(files, (d) => {
+        const rel = path.relative(src, path.join(d.parentPath, d.name));
+        const target = path.join(dst, rel);
+        if (fs.existsSync(target)) return;
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        try {
+          fs.linkSync(path.join(src, rel), target);
+        } catch {
+          fs.copyFileSync(path.join(src, rel), target);
+        }
       });
     } catch (e) {
       log("warn", "could not keep previous static files", { err: String(e) });
@@ -255,7 +272,10 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
         // last good one, and the baked app (so a fresh server writes only what changed since its image).
         const good = state.good ? path.join(o.releaseRoot, state.good) : undefined;
         const reuse = [current?.dir, good, o.bakedDir].filter((d): d is string => !!d);
-        dir = await offer.install(o.releaseRoot, { reuse, log: (msg, extra) => log("info", msg, extra) });
+        // At boot, a release that is exactly the image's code runs from the image: nothing written.
+        const asIs = current ? undefined : o.bakedDir;
+        infos.set(id, { commit: offer.commit, version: offer.version });
+        dir = await offer.install(o.releaseRoot, { reuse, asIs, log: (msg, extra) => log("info", msg, extra) });
       } catch (e) {
         // Retried on the next polls; after three failed downloads it is marked bad. A problem with
         // this machine (disk full, unwritable folder) is not the release's fault and never counts.
