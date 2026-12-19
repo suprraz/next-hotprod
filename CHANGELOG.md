@@ -12,6 +12,9 @@
   instance diffs against its own image, so it writes almost nothing. On a 24k-file test release:
   first boot on unchanged code 0.4 s (full unpack 5.3 s), a 14% swap 1.3 s. Servers before this
   version keep using the full tarball.
+- **Breaking** for custom sources: the last argument of `verifiedOffer` now gets a file name
+  (`<id>.tgz`, `<id>.files.json`, `<id>.delta.tgz`) instead of the release id, and must return a
+  promise. Change ``(id) => open(`${id}.tgz`)`` to `(name) => open(name)`.
 - A timed-out or dropped download, or a 5xx/429 from the host, is never counted toward marking a
   release bad; it is retried on the next poll.
 - No `tar` program needed: `pack` and unpacking use the bundled `tar` library, so slim images

@@ -58,9 +58,19 @@ describe("delta releases", () => {
     const names: string[] = [];
     await tar.list({ file: r2.delta!, onReadEntry: (e) => names.push(e.path) });
     expect(names.sort()).toEqual([".next/static/r2.js", "server.js"]);
-    const list = checkFileList(fs.readFileSync(r2.files, "utf8"), "r2");
+    const list = checkFileList(fs.readFileSync(r2.files!, "utf8"), "r2");
     expect(list.entries.find((e) => e.path === "node_modules/alias.js")).toEqual({ path: "node_modules/alias.js", type: "symlink", link: "lib/index.js" });
     expect(list.entries.find((e) => e.path === "node_modules/lib/run.sh")?.mode).toBe(0o755);
+  });
+
+  it("a tree the file list can't describe still packs, as the full tarball only", async () => {
+    const dir = build("r1");
+    fs.symlinkSync("/etc/hostname", path.join(dir, "outside"));
+    const warnings: string[] = [];
+    const r = await pack({ app: "demo", id: "r1", version: 1, privateKey: k.privateKey, outDir: tmpdir(), dir, warn: (m) => warnings.push(m) });
+    expect(r.files).toBeUndefined();
+    expect(r.manifest.files).toBeUndefined();
+    expect(warnings[0]).toMatch(/no file list/);
   });
 
   it("a missing base only skips the delta", async () => {

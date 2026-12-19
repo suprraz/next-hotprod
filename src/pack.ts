@@ -73,7 +73,7 @@ const sha = (file: string) => {
  * Build `<out>/<id>.tgz` (the whole release), `<out>/<id>.files.json` (every path's sha256), with
  * `base` also `<out>/<id>.delta.tgz` (only what changed), and the signed `<out>/release.json`.
  */
-export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarball: string; envelope: string; files: string; delta?: string }> {
+export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarball: string; envelope: string; files?: string; delta?: string }> {
   const warn = o.warn ?? ((m: string) => console.error(`next-hotprod: ${m}`));
   if (!ID.test(o.id)) throw new Error(`bad release id ${o.id}`);
   if (!o.privateKey && !o.keyless) throw new Error("nothing to sign with: give a signing key, keyless, or both");
@@ -83,9 +83,10 @@ export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarbal
   const filesOut = path.join(o.outDir, `${o.id}.files.json`);
   const deltaOut = path.join(o.outDir, `${o.id}.delta.tgz`);
   fs.rmSync(deltaOut, { force: true });
+  fs.rmSync(filesOut, { force: true });
   let dir = o.dir!;
   let tmp: string | undefined;
-  let list: FileList;
+  let list: FileList | undefined;
   let delta: Manifest["delta"];
   try {
     if (o.nextProject || o.tarball) {
@@ -102,9 +103,14 @@ export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarbal
 
     const base = o.base ? readBase(o.base, warn) : undefined;
     const before = new Map(base?.entries.filter((e) => e.type === "file").map((e) => [e.path, e.sha256]));
-    const entries = await scanTree(dir);
+    // A tree the file list can't describe (a symlink leading out, a socket) still ships, as the
+    // full tarball only, as it did before file lists existed.
+    const entries = await scanTree(dir).catch((e: unknown) => {
+      warn(`no file list or delta: ${e instanceof Error ? e.message : String(e)}`);
+      return undefined;
+    });
     const changed: string[] = [];
-    if (base) {
+    if (base && entries) {
       for (const e of entries) {
         if (e.type === "file" && before.get(e.path) !== e.sha256) {
           e.delta = true;
@@ -112,9 +118,11 @@ export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarbal
         }
       }
     }
-    list = { schema: 1, id: o.id, ...(base ? { base: base.id } : {}), entries };
-    fs.writeFileSync(filesOut, JSON.stringify(list));
-    if (base && changed.length) {
+    if (entries) {
+      list = { schema: 1, id: o.id, ...(base ? { base: base.id } : {}), entries };
+      fs.writeFileSync(filesOut, JSON.stringify(list));
+    }
+    if (list && base && changed.length) {
       tar.createSync({ gzip: true, file: deltaOut, cwd: dir, portable: true, noDirRecurse: true }, changed);
       delta = { base: base.id, ...sha(deltaOut) };
     }
@@ -135,7 +143,7 @@ export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarbal
     ...(o.commit ? { commit: o.commit } : {}),
     ...(o.noSkew ? { skew: false } : {}),
     ...(o.activateInSeconds ? { activateAt: new Date(now.getTime() + o.activateInSeconds * 1000).toISOString() } : {}),
-    files: sha(filesOut),
+    ...(list ? { files: sha(filesOut) } : {}),
     ...(delta ? { delta } : {}),
   };
   const envelope = path.join(o.outDir, "release.json");
@@ -143,5 +151,5 @@ export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarbal
   const signed: Envelope = o.privateKey ? signManifest(manifest, o.privateKey) : { signed: JSON.stringify(manifest), signatures: [] };
   if (o.keyless) signed.sigstore = await sigstoreSign(Buffer.from(signed.signed, "utf8"));
   fs.writeFileSync(envelope, JSON.stringify(signed, null, 2) + "\n");
-  return { manifest, tarball: out, envelope, files: filesOut, ...(delta ? { delta: deltaOut } : {}) };
+  return { manifest, tarball: out, envelope, ...(list ? { files: filesOut } : {}), ...(delta ? { delta: deltaOut } : {}) };
 }
