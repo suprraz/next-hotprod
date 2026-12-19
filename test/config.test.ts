@@ -12,6 +12,8 @@ describe("configuration from the environment", () => {
   it("reads the hot deploys switch in any case", () => {
     for (const v of ["off", "OFF", "False", " 0 "]) expect(engineOptionsFromEnv({ HOTPROD_HOT_DEPLOYS: v }).hotDeploys).toBe(false);
     expect(engineOptionsFromEnv({}).hotDeploys).toBeUndefined();
+    expect(engineOptionsFromEnv({ HOTPROD_COMMIT: " abc1234 " }).bakedCommit).toBe("abc1234");
+    expect(engineOptionsFromEnv({}).bakedCommit).toBeUndefined();
     expect(() => engineOptionsFromEnv({ HOTPROD_HOT_DEPLOYS: "disabled" })).toThrow();
   });
 
@@ -62,5 +64,11 @@ describe("configuration from the environment", () => {
       fs.chmodSync(ro, 0o555);
       expect(defaultRoot("demo", ro, tmp)).toBe(path.join(tmp, "next-hotprod", "demo"));
     }
+    // The shared temp folder: made private, and refused when anyone else could write to it.
+    expect(fs.statSync(path.join(tmp, "next-hotprod")).mode & 0o777).toBe(0o700);
+    const shared = tmpdir();
+    fs.mkdirSync(path.join(shared, "next-hotprod"));
+    fs.chmodSync(path.join(shared, "next-hotprod"), 0o777);
+    expect(() => defaultRoot("demo", "", shared)).toThrow(/not a private folder/);
   });
 });

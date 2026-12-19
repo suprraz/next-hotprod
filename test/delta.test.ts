@@ -176,6 +176,26 @@ describe("delta releases", () => {
     expect(fs.readFileSync(path.join(d, "server.js"), "utf8")).toContain('"r1"');
   });
 
+  it("a 403 for the file list or delta (S3's answer for a missing object) falls back to the full tarball", async () => {
+    const out = tmpdir();
+    const r1 = await pack({ app: "demo", id: "r1", version: 1, privateKey: k.privateKey, outDir: out, dir: build("r1") });
+    const root = tmpdir();
+    const d1 = await (await channelOf(out).offer()).install(root);
+    await pack({ app: "demo", id: "r2", version: 2, privateKey: k.privateKey, outDir: out, dir: build("r2"), base: r1.files });
+    const text = fs.readFileSync(path.join(out, "release.json"), "utf8");
+    for (const missing of ["r2.delta.tgz", "r2.files.json"]) {
+      const opened: string[] = [];
+      const offer = await verifiedOffer(text, trust, async (name) => {
+        opened.push(name);
+        if (name === missing) throw Object.assign(new Error("HTTP 403"), { status: 403 });
+        return (await fs.promises.open(path.join(out, name))).createReadStream();
+      });
+      const d = await offer.install(tmpdir(), { reuse: [d1] });
+      expect(opened.at(-1)).toBe("r2.tgz");
+      expect(fs.readFileSync(path.join(d, "server.js"), "utf8")).toContain('"r2"');
+    }
+  });
+
   it("a timed-out download is never the release's fault", async () => {
     const out = tmpdir();
     await pack({ app: "demo", id: "r1", version: 1, privateKey: k.privateKey, outDir: out, dir: build("r1") });
@@ -189,6 +209,13 @@ describe("delta releases", () => {
       throw Object.assign(new Error("HTTP 503"), { status: 503 });
     });
     expect(isLocalError(await offer5xx.install(tmpdir()).catch((e) => e))).toBe(true);
+    // Rate limited, or the token lost access: the host's answer, not the release's fault.
+    for (const status of [401, 403]) {
+      const o = await verifiedOffer(text, trust, async () => {
+        throw Object.assign(new Error(`HTTP ${status}`), { status });
+      });
+      expect(isLocalError(await o.install(tmpdir()).catch((e) => e))).toBe(true);
+    }
     const offer404 = await verifiedOffer(text, trust, async () => {
       throw Object.assign(new Error("HTTP 404"), { status: 404 });
     });

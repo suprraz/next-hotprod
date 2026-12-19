@@ -49,6 +49,7 @@ export function get(port: number, p = "/", headers: Record<string, string> = {})
   });
 }
 
-let port = 41000 + Math.floor(Math.random() * 2000) * 10;
+// Below Linux's ephemeral range (32768-60999), where outgoing connections can take a port at random.
+let port = 12000 + Math.floor(Math.random() * 1000) * 10;
 /** A block of ports for one engine (it uses port..port+99). */
 export const freePort = () => (port += 100);

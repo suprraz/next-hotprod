@@ -16,24 +16,38 @@ permissions:
   contents: read
 
 jobs:
-  # Runs your code and its install scripts, so it never sees the signing key.
-  build:
-    runs-on: ubuntu-24.04 # match your servers: ubuntu-24.04-arm for arm64
+  # Names the release and creates it, still empty, so servers know one is coming and check every
+  # 5 s instead of 30 s until its files are uploaded (for 15 minutes at most).
+  announce:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     outputs:
       id: ${{ steps.meta.outputs.id }}
+    steps:
+      - id: meta
+        run: echo "id=$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ steps.meta.outputs.id }}
+        run: gh release create "hotprod-$ID" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "hotprod $ID (building)" --notes "Building $GITHUB_SHA"
+
+  # Runs your code and its install scripts, so it never sees the signing key.
+  build:
+    needs: announce
+    runs-on: ubuntu-24.04 # match your servers: ubuntu-24.04-arm for arm64
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - id: meta
-        run: echo "id=$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
       - run: npm ci
       # A per-release deploymentId lets next-hotprod keep old pages on the old server after a swap.
       - run: npm run build
         env:
-          NEXT_DEPLOYMENT_ID: ${{ steps.meta.outputs.id }}
+          NEXT_DEPLOYMENT_ID: ${{ needs.announce.outputs.id }}
       - name: Assemble the standalone app
         run: |
           mkdir -p app && cp -a .next/standalone/. app/ && cp -a .next/static app/.next/static
@@ -46,7 +60,7 @@ jobs:
 
   # Signs and publishes. Installs nothing from your repo.
   publish:
-    needs: build
+    needs: [announce, build]
     if: github.ref == 'refs/heads/main' # the identity servers trust names this branch
     runs-on: ubuntu-24.04
     permissions:
@@ -65,11 +79,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          prev=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName --jq '[.[] | select(.tagName | startswith("hotprod-"))][0].tagName')
+          prev=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" --jq '[.[] | select((.tag_name | startswith("hotprod-")) and any(.assets[]; .name | endswith(".files.json")))][0].tag_name')
           if [ -n "$prev" ]; then gh release download "$prev" --repo "$GITHUB_REPOSITORY" --pattern '*.files.json' --dir base || true; fi
       - name: Sign
         env:
-          ID: ${{ needs.build.outputs.id }}
+          ID: ${{ needs.announce.outputs.id }}
           HOTPROD_SIGSTORE_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/hotprod.yml@refs/heads/main
         run: |
           npm install --no-save next-hotprod@0 sigstore@5
@@ -78,5 +92,27 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          ID: ${{ needs.build.outputs.id }}
-        run: gh release create "hotprod-$ID" rel/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "hotprod $ID" --notes "Signed release of $GITHUB_SHA"
+          ID: ${{ needs.announce.outputs.id }}
+        run: |
+          # release.json last: servers act on it as soon as it appears, so every file it names
+          # must already be there.
+          find rel -type f ! -name release.json -exec gh release upload "hotprod-$ID" --repo "$GITHUB_REPOSITORY" {} +
+          gh release upload "hotprod-$ID" rel/release.json --repo "$GITHUB_REPOSITORY"
+          gh release edit "hotprod-$ID" --repo "$GITHUB_REPOSITORY" --title "hotprod $ID" --notes "Signed release of $GITHUB_SHA"
+
+  # A failed or cancelled run removes its empty release, so servers stop checking fast at once.
+  cleanup:
+    needs: [announce, build, publish]
+    if: ${{ (failure() || cancelled()) && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ needs.announce.outputs.id }}
+        # Only while it has no release.json: once that is up, servers may already run it.
+        run: |
+          if ! gh release view "hotprod-$ID" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx release.json; then
+            gh release delete "hotprod-$ID" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          fi

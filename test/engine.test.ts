@@ -2,7 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { startEngine, type Engine } from "../src/engine.ts";
+import { sameCommit, startEngine, type Engine } from "../src/engine.ts";
 import { generateKeyPair } from "../src/manifest.ts";
 import { pack } from "../src/pack.ts";
 import { folderSource } from "../src/sources/index.ts";
@@ -28,7 +28,7 @@ function channel() {
   };
 }
 
-async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0, bakedMode: Mode = "ok", watchMs = 1_500) {
+async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0, bakedMode: Mode = "ok", watchMs = 1_500, bakedCommit?: string) {
   const baked = tmpdir();
   fakeApp(baked, "baked", bakedMode);
   const port = freePort();
@@ -38,6 +38,7 @@ async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0,
     host: "127.0.0.1",
     bakedDir: baked,
     bakedId: "baked",
+    bakedCommit,
     releaseRoot: root,
     source: folderSource(ch.dir, { app: "demo", trust: keyTrust([k.publicKey]) }),
     pollMs: 3_600_000,
@@ -272,16 +273,44 @@ describe("engine", () => {
   it("tells the app which release it runs, whether it is baked or hot, and its commit", async () => {
     const ch = channel();
     const { engine, port, root } = await boot(ch);
-    expect(JSON.parse((await get(port, "/env")).body)).toMatchObject({ HOTPROD_RELEASE_ID: "baked", HOTPROD_RELEASE_KIND: "baked" });
+    expect(JSON.parse((await get(port, "/env")).body)).toMatchObject({ HOTPROD_RELEASE_ID: "baked", HOTPROD_RELEASE_KIND: "baked", HOTPROD_BOOT: "1" });
     await ch.publish("r1", 1, "ok", undefined, "abc1234");
     await engine.check();
     const env = JSON.parse((await get(port, "/env")).body);
-    expect(env).toMatchObject({ HOTPROD_RELEASE_ID: "r1", HOTPROD_RELEASE: "r1", HOTPROD_RELEASE_KIND: "hot", HOTPROD_COMMIT: "abc1234", HOTPROD_RELEASE_VERSION: "1" });
+    expect(env).toMatchObject({ HOTPROD_RELEASE_ID: "r1", HOTPROD_RELEASE: "r1", HOTPROD_RELEASE_KIND: "hot", HOTPROD_COMMIT: "abc1234", HOTPROD_RELEASE_VERSION: "1", HOTPROD_BOOT: "0" });
     await engine.stop();
     // After a restart, the last good release still knows its commit.
     fs.rmSync(path.join(ch.dir, "release.json"));
     const again = await boot(ch, root);
-    expect(JSON.parse((await get(again.port, "/env")).body)).toMatchObject({ HOTPROD_RELEASE_ID: "r1", HOTPROD_COMMIT: "abc1234" });
+    expect(JSON.parse((await get(again.port, "/env")).body)).toMatchObject({ HOTPROD_RELEASE_ID: "r1", HOTPROD_COMMIT: "abc1234", HOTPROD_BOOT: "1" });
+  });
+
+  it("at boot, a release built from the image's commit runs from the image, even if its files differ", async () => {
+    const ch = channel();
+    // Same commit, different build: r1's files (its deploymentId) are not the image's.
+    await ch.publish("r1", 1, "ok", undefined, "abc1234def");
+    const { engine, port, logs, root } = await boot(ch, tmpdir(), 0, "ok", 500, "ABC1234");
+    expect((await get(port)).body).toBe("baked"); // the image's code
+    expect(logs.some((l) => l.startsWith("release has the image's commit"))).toBe(true);
+    expect(fs.existsSync(path.join(root, "r1"))).toBe(false); // nothing fetched or written
+    expect(JSON.parse((await get(port, "/env")).body)).toMatchObject({
+      HOTPROD_RELEASE_ID: "r1",
+      HOTPROD_RELEASE_KIND: "hot",
+      HOTPROD_COMMIT: "abc1234def",
+      HOTPROD_RELEASE_VERSION: "1",
+      HOTPROD_BOOT: "1",
+    });
+    await ch.publish("r2", 2, "ok", undefined, "abc1234def");
+    await engine.check();
+    expect((await get(port)).body).toBe("r2"); // after boot, a matching commit is installed as usual
+  });
+
+  it("at boot, a release from another commit is installed as usual", async () => {
+    const ch = channel();
+    await ch.publish("r1", 1, "ok", undefined, "fff0000");
+    const { port, logs } = await boot(ch, tmpdir(), 0, "ok", 500, "abc1234");
+    expect((await get(port)).body).toBe("r1");
+    expect(logs.some((l) => l.startsWith("release has the image's commit"))).toBe(false);
   });
 
   it("at boot, a port that can't open fails at once and marks nothing good", async () => {
@@ -366,5 +395,49 @@ describe("engine", () => {
     expect(logs.filter((l) => l.startsWith("release installed")).at(-1)).toMatch(/"downloaded":2,"from":"delta"/);
     // Static files already linked from the previous release are left alone (no same-file copy).
     expect(logs.some((l) => l.startsWith("could not keep previous static files"))).toBe(false);
+  });
+});
+
+describe("sameCommit", () => {
+  it("matches full and abbreviated ids, in any case, and nothing else", () => {
+    expect(sameCommit("abc1234", "ABC1234def0")).toBe(true);
+    expect(sameCommit("abc1234def0", "abc1234")).toBe(true);
+    expect(sameCommit("abc1234", "abc1235")).toBe(false);
+    expect(sameCommit("abc123", "abc123")).toBe(false); // too short to mean one commit
+    expect(sameCommit(undefined, "abc1234")).toBe(false);
+    expect(sameCommit("abc1234", "")).toBe(false);
+    expect(sameCommit("main", "main")).toBe(false);
+  });
+});
+
+describe("fast polling", () => {
+  it("polls every fastPollMs while the source says a release is being built, then goes back", async () => {
+    let polls = 0;
+    let pending: string | undefined = "hotprod-r1";
+    const logs: string[] = [];
+    const baked = tmpdir();
+    fakeApp(baked, "baked");
+    const engine = await startEngine({
+      port: freePort(),
+      host: "127.0.0.1",
+      bakedDir: baked,
+      bakedId: "baked",
+      releaseRoot: tmpdir(),
+      source: { poll: async () => void polls++, pending: () => pending },
+      pollMs: 3_600_000,
+      fastPollMs: 100,
+      watchMs: 200,
+      readyMs: 5_000,
+      log: (_l, msg) => logs.push(msg),
+    });
+    engines.push(engine);
+    await new Promise((r) => setTimeout(r, 800));
+    expect(polls).toBeGreaterThanOrEqual(4);
+    expect(logs.filter((l) => l.startsWith("a release is being built")).length).toBe(1);
+    pending = undefined;
+    await new Promise((r) => setTimeout(r, 300));
+    const after = polls;
+    await new Promise((r) => setTimeout(r, 500));
+    expect(polls).toBe(after);
   });
 });

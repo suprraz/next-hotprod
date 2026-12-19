@@ -57,10 +57,12 @@ export function trustFromEnv(env: Env = process.env): Trust {
  *   PORT                 public port (default 3000)
  *   HOTPROD_BAKED_DIR    app to run with no release (default: current folder)
  *   HOTPROD_BAKED_ID     its release id (default "baked")
+ *   HOTPROD_COMMIT       the commit the image was built from: at boot, a release signed with the
+ *                        same commit runs from the image as is
  *   HOTPROD_ROOT         releases and state.json (default ~/.next-hotprod/<app>, or the system
  *                        temp folder when the home folder is missing or read-only)
  *   HOTPROD_HEALTH_PATH  default "/"
- *   HOTPROD_POLL_MS, HOTPROD_WATCH_MS, HOTPROD_SKEW_MS, HOTPROD_DRAIN_MS, HOTPROD_MIN_VERSION
+ *   HOTPROD_POLL_MS, HOTPROD_FAST_POLL_MS, HOTPROD_WATCH_MS, HOTPROD_SKEW_MS, HOTPROD_DRAIN_MS, HOTPROD_MIN_VERSION
  *   HOTPROD_HOT_DEPLOYS    "off": the switch. Serve exactly the app in the image; fetch nothing,
  *                          and no other HOTPROD_ setting is needed or checked
  * With HOTPROD_SOURCE but no HOTPROD_PUBLIC_KEYS or HOTPROD_SIGSTORE_IDENTITY, it also serves just
@@ -89,10 +91,12 @@ export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
     port: num(env.PORT) ?? 3000,
     bakedDir: env.HOTPROD_BAKED_DIR || process.cwd(),
     bakedId: env.HOTPROD_BAKED_ID || "baked",
+    bakedCommit: env.HOTPROD_COMMIT?.trim() || undefined,
     releaseRoot: env.HOTPROD_ROOT || defaultRoot(env.HOTPROD_APP || "app"),
     source,
     healthPath: env.HOTPROD_HEALTH_PATH || undefined,
     pollMs: num(env.HOTPROD_POLL_MS),
+    fastPollMs: num(env.HOTPROD_FAST_POLL_MS),
     watchMs: num(env.HOTPROD_WATCH_MS),
     skewMs: num(env.HOTPROD_SKEW_MS),
     drainMs: num(env.HOTPROD_DRAIN_MS),
@@ -104,14 +108,27 @@ export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
 
 /**
  * ~/.next-hotprod/<app>, unless the home folder is missing or read-only (common in containers):
- * then the same under the system temp folder. Checks the nearest existing folder; creates nothing.
+ * then the same under the system temp folder. Checks the nearest existing folder. The temp folder
+ * is shared with every user of the machine, so `<tmp>/next-hotprod` is created private (0700) and
+ * refused if someone else owns it or can write to it: a release or state.json planted there would run.
  */
 export function defaultRoot(app: string, home: string | undefined = safeHomedir(), tmp = os.tmpdir()): string {
   if (home) {
     const preferred = path.join(home, ".next-hotprod", app);
     if (writable(preferred)) return preferred;
   }
-  return path.join(tmp, "next-hotprod", app);
+  const top = path.join(tmp, "next-hotprod");
+  try {
+    fs.mkdirSync(top, { mode: 0o700 });
+  } catch (e) {
+    if ((e as { code?: string }).code !== "EEXIST") throw e;
+  }
+  const st = fs.lstatSync(top);
+  const uid = process.getuid?.();
+  if (!st.isDirectory() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o022) !== 0) {
+    throw new Error(`${top} is not a private folder of this user; set HOTPROD_ROOT`);
+  }
+  return path.join(top, app);
 }
 
 function safeHomedir(): string | undefined {
