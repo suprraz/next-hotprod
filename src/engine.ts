@@ -33,6 +33,12 @@ export interface EngineOptions {
   /** The app to run when there is no release: a Next.js standalone folder. */
   bakedDir: string;
   bakedId: string;
+  /**
+   * The git commit the baked app was built from. At boot, a signed release built from the same
+   * commit runs straight from the image, with no download or file check: the two builds hold the
+   * same code even when their files differ (a per-build deploymentId, say).
+   */
+  bakedCommit?: string;
   /** Unpacked releases and state.json. Ephemeral works; a persistent disk keeps replay protection across restarts. */
   releaseRoot: string;
   /** Where releases come from; null runs the baked app only. */
@@ -77,6 +83,16 @@ type Candidate =
   | { kind: "release"; offer: Offer }
   | { kind: "last-good"; id: string }
   | { kind: "baked" };
+
+/** Same commit: both full or abbreviated hex ids, one a prefix of the other (at least 7 digits). */
+export function sameCommit(a: string | undefined, b: string | undefined): boolean {
+  const hex = /^[0-9a-f]{7,64}$/;
+  if (!a || !b) return false;
+  a = a.trim().toLowerCase();
+  b = b.trim().toLowerCase();
+  if (!hex.test(a) || !hex.test(b)) return false;
+  return a.length <= b.length ? b.startsWith(a) : a.startsWith(b);
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
@@ -161,6 +177,9 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
       HOTPROD_RELEASE_ID: id,
       // "baked": the app in the image (a full deploy); "hot": a release swapped in.
       HOTPROD_RELEASE_KIND: baked ? "baked" : "hot",
+      // "1": started while this process booted (a new instance or a full deploy); "0": a hot swap
+      // or a restart after a crash.
+      HOTPROD_BOOT: booted ? "0" : "1",
     };
     // For the baked app, whatever the image set (e.g. HOTPROD_COMMIT at build time) passes through.
     if (baked) return ids;
@@ -266,7 +285,12 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     // 2. install
     let dir = o.bakedDir;
     if (c.kind === "last-good") dir = path.join(o.releaseRoot, c.id);
-    if (offer) {
+    if (offer && isSigned && !current && sameCommit(offer.commit, o.bakedCommit)) {
+      // At boot, a release built from the image's own commit runs from the image: nothing fetched.
+      log("info", "release has the image's commit; running the image as is", { release: id, commit: offer.commit });
+      infos.set(id, { commit: offer.commit, version: offer.version });
+      if (offer.version !== undefined) state.accept(offer.version);
+    } else if (offer) {
       try {
         // Files that didn't change are taken from what is already on disk: the live release, the
         // last good one, and the baked app (so a fresh server writes only what changed since its image).

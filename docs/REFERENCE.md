@@ -137,6 +137,7 @@ releases but cannot make a server run its code. New sources are small; see
 | `PORT` | `3000` | public port; app servers use the next 99 ports |
 | `HOTPROD_BAKED_DIR` | current folder | the app to run when there is no release |
 | `HOTPROD_BAKED_ID` | `baked` | its release id in logs |
+| `HOTPROD_COMMIT` | | the git commit the image was built from (e.g. `ARG COMMIT` + `ENV HOTPROD_COMMIT=$COMMIT` in the Dockerfile). At boot, a release signed with the same commit (`pack --commit`) runs from the image as is: nothing is downloaded or checked, even when the two builds' files differ (each build has its own `deploymentId`). Full or abbreviated ids, at least 7 digits |
 | `HOTPROD_ROOT` | `~/.next-hotprod/<app>`, or `<system temp>/next-hotprod/<app>` when the home folder is missing or read-only | unpacked releases and `state.json`. Ephemeral is fine (a fresh instance fetches the newest release before serving); a persistent disk also keeps the replay protection across restarts (see How it works). |
 | `HOTPROD_HEALTH_PATH` | `/` | answers below 400 when the app is up |
 | `HOTPROD_POLL_MS` | `30000` | how often to check for a release |
@@ -159,6 +160,7 @@ Each app process gets these environment variables, for example for a deploy noti
 | `HOTPROD_RELEASE_KIND` | `hot` for a release swapped in, `baked` for the app in the image (a full deploy) |
 | `HOTPROD_COMMIT` | the commit signed into the release (`pack --commit`); for the baked app, whatever the image set |
 | `HOTPROD_RELEASE_VERSION` | the signed version of a hot release |
+| `HOTPROD_BOOT` | `1` when the server started while hotprod booted (a new instance or a full deploy), `0` for a hot swap or a restart after a crash |
 
 Wrapper scripts can find the CLI with `import.meta.resolve("next-hotprod/cli")` (or
 `require.resolve`), and the package's `package.json` at `next-hotprod/package.json`.
@@ -182,7 +184,8 @@ when on the same filesystem and with the same mode, otherwise copied. A hardlink
 between releases, so a file the app rewrites in place (an ISR page under `.next/server/app`)
 changes in all of them; the next install notices the hash change and fetches that file again.
 A fresh server whose image already holds exactly the release's files runs the image as is and
-writes nothing.
+writes nothing. So does one whose image was built from the release's commit, when the image sets
+`HOTPROD_COMMIT`; without it, a full deploy diffs its image against the release file by file.
 
 ## Old pages after a swap
 
