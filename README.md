@@ -30,7 +30,7 @@ HOTPROD_SIGSTORE_IDENTITY=https://github.com/me/my-app/.github/workflows/hotprod
   npx next-hotprod run
 ```
 
-That's it. Every release your workflow publishes goes live within about 30 seconds.
+That's it. Every release your workflow publishes goes live a few seconds after the run finishes.
 
 Private repo? Add `HOTPROD_TOKEN` (read-only), and consider
 [signing with a key](docs/REFERENCE.md#signing-with-a-key), since keyless signing logs the repo

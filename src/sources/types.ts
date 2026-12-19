@@ -18,6 +18,11 @@ export interface Source {
   poll(): Promise<Offer | null | undefined>;
   /** Forget caches so the next poll offers the newest release again (after a failed download). */
   reset?(): void;
+  /**
+   * A name for a release that CI announced but hasn't published yet (as of the last poll), else
+   * undefined. While one is pending the engine polls faster, for a few minutes at most.
+   */
+  pending?(): string | undefined;
 }
 
 /** A release a source offers. */

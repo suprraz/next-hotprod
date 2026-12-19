@@ -46,6 +46,11 @@ export interface EngineOptions {
   /** Default 30 s. */
   pollMs?: number;
   /**
+   * How often to poll while the source says a release is being built (see Source.pending), for at
+   * most 15 minutes per announced release. Default 5 s; 0 turns it off.
+   */
+  fastPollMs?: number;
+  /**
    * The switch. false: serve exactly the baked app, ignore `source` and any release on disk, never
    * poll. Default true.
    */
@@ -94,6 +99,9 @@ export function sameCommit(a: string | undefined, b: string | undefined): boolea
   return a.length <= b.length ? b.startsWith(a) : a.startsWith(b);
 }
 
+/** How long one announced release keeps servers polling fast. */
+export const FAST_POLL_FOR_MS = 15 * 60_000;
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
 export const jsonLog: Logger = (level, msg, extra = {}) => console.log(JSON.stringify({ level, src: "hotprod", msg, ...extra }));
@@ -101,6 +109,7 @@ export const jsonLog: Logger = (level, msg, extra = {}) => console.log(JSON.stri
 export async function startEngine(o: EngineOptions): Promise<Engine> {
   const log = o.log ?? jsonLog;
   const pollMs = o.pollMs ?? 30_000;
+  const fastPollMs = o.fastPollMs ?? 5_000;
   const readyMs = o.readyMs ?? 90_000;
   const watchMs = o.watchMs ?? 60_000;
   const skewMs = o.skewMs ?? 300_000;
@@ -488,8 +497,23 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   }
   booted = true;
 
+  // While CI says a release is coming, check every fastPollMs, for FAST_POLL_FOR_MS at most (a
+  // build that failed and left its announcement behind costs only that).
+  let pending: { name: string; since: number } | undefined;
+  function nextPollMs(): number {
+    const name = source?.pending?.();
+    if (!name || fastPollMs <= 0 || fastPollMs >= pollMs) {
+      pending = undefined;
+      return pollMs;
+    }
+    if (pending?.name !== name) {
+      pending = { name, since: Date.now() };
+      log("info", "a release is being built; checking more often", { pending: name, everyMs: fastPollMs });
+    }
+    return Date.now() - pending.since < FAST_POLL_FOR_MS ? fastPollMs : pollMs;
+  }
   const loop = () => {
-    timer = setTimeout(() => void check().then(() => !stopped && loop()), pollMs);
+    timer = setTimeout(() => void check().then(() => !stopped && loop()), nextPollMs());
   };
   if (source) loop();
 

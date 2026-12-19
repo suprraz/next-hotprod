@@ -10,6 +10,11 @@
 - **`HOTPROD_BOOT`** tells the app whether it started while hotprod booted (`1`: a new instance or
   a full deploy) or later (`0`: a hot swap, or a restart after a crash), so a deploy notice need not
   guess from start times.
+- **Faster pickup.** The example workflow now creates the GitHub release, still empty, when its
+  run starts, and uploads the files at the end. Servers that see a newer release with no files yet
+  check every 5 s (`HOTPROD_FAST_POLL_MS`) instead of 30 s until it is published, for 15 minutes at
+  most. Polls that find nothing new are free with a token (GitHub doesn't count 304s). A failed
+  run deletes its empty release. Update your workflow to get this; the old one still works.
 
 ## 0.5.0
 

@@ -62,7 +62,7 @@ export function trustFromEnv(env: Env = process.env): Trust {
  *   HOTPROD_ROOT         releases and state.json (default ~/.next-hotprod/<app>, or the system
  *                        temp folder when the home folder is missing or read-only)
  *   HOTPROD_HEALTH_PATH  default "/"
- *   HOTPROD_POLL_MS, HOTPROD_WATCH_MS, HOTPROD_SKEW_MS, HOTPROD_DRAIN_MS, HOTPROD_MIN_VERSION
+ *   HOTPROD_POLL_MS, HOTPROD_FAST_POLL_MS, HOTPROD_WATCH_MS, HOTPROD_SKEW_MS, HOTPROD_DRAIN_MS, HOTPROD_MIN_VERSION
  *   HOTPROD_HOT_DEPLOYS    "off": the switch. Serve exactly the app in the image; fetch nothing,
  *                          and no other HOTPROD_ setting is needed or checked
  * With HOTPROD_SOURCE but no HOTPROD_PUBLIC_KEYS or HOTPROD_SIGSTORE_IDENTITY, it also serves just
@@ -96,6 +96,7 @@ export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
     source,
     healthPath: env.HOTPROD_HEALTH_PATH || undefined,
     pollMs: num(env.HOTPROD_POLL_MS),
+    fastPollMs: num(env.HOTPROD_FAST_POLL_MS),
     watchMs: num(env.HOTPROD_WATCH_MS),
     skewMs: num(env.HOTPROD_SKEW_MS),
     drainMs: num(env.HOTPROD_DRAIN_MS),

@@ -409,3 +409,35 @@ describe("sameCommit", () => {
     expect(sameCommit("main", "main")).toBe(false);
   });
 });
+
+describe("fast polling", () => {
+  it("polls every fastPollMs while the source says a release is being built, then goes back", async () => {
+    let polls = 0;
+    let pending: string | undefined = "hotprod-r1";
+    const logs: string[] = [];
+    const baked = tmpdir();
+    fakeApp(baked, "baked");
+    const engine = await startEngine({
+      port: freePort(),
+      host: "127.0.0.1",
+      bakedDir: baked,
+      bakedId: "baked",
+      releaseRoot: tmpdir(),
+      source: { poll: async () => void polls++, pending: () => pending },
+      pollMs: 3_600_000,
+      fastPollMs: 100,
+      watchMs: 200,
+      readyMs: 5_000,
+      log: (_l, msg) => logs.push(msg),
+    });
+    engines.push(engine);
+    await new Promise((r) => setTimeout(r, 800));
+    expect(polls).toBeGreaterThanOrEqual(4);
+    expect(logs.filter((l) => l.startsWith("a release is being built")).length).toBe(1);
+    pending = undefined;
+    await new Promise((r) => setTimeout(r, 300));
+    const after = polls;
+    await new Promise((r) => setTimeout(r, 500));
+    expect(polls).toBe(after);
+  });
+});
