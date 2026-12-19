@@ -142,5 +142,38 @@ export function checkFileList(text: string, id: string): FileList {
     types.set(e.path, e.type);
   }
   if (types.get("server.js") !== "file") throw new Error("invalid file list: no server.js");
+  // Each link stays inside on its own (checkEntryShape), but a `..` after another symlink can still
+  // lead out (`s -> .`, `d/t -> ../s/..`), so follow links through each other as the kernel would.
+  const links = new Map(list.entries.filter((e) => e.type === "symlink").map((e) => [e.path, e.link!]));
+  for (const p of links.keys()) {
+    if (!staysInside(p, links)) throw new Error(`invalid file list: link leaves the release (${p})`);
+  }
   return list;
+}
+
+/** Resolve symlink `p` through the other symlinks in the list; false if any step goes above the root. */
+function staysInside(p: string, links: Map<string, string>): boolean {
+  let hops = 0;
+  const resolve = (dir: string[], target: string): string[] | undefined => {
+    const at = [...dir];
+    for (const s of target.split("/")) {
+      if (s === "" || s === ".") continue;
+      if (s === "..") {
+        if (at.length === 0) return undefined;
+        at.pop();
+        continue;
+      }
+      at.push(s);
+      const link = links.get(at.join("/"));
+      if (link !== undefined) {
+        if (++hops > 40) return undefined; // a loop: the kernel gives up too (ELOOP)
+        const r = resolve(at.slice(0, -1), link);
+        if (!r) return undefined;
+        at.splice(0, at.length, ...r);
+      }
+    }
+    return at;
+  };
+  const parts = p.split("/");
+  return resolve(parts.slice(0, -1), links.get(p)!) !== undefined;
 }

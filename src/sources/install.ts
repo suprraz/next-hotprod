@@ -274,8 +274,11 @@ async function assemble(root: string, m: Manifest, list: FileList, open: OpenAss
     return still;
   }
 
+  let filling = false;
   try {
     await fs.promises.mkdir(tmp);
+    // From here on, EACCES can come from the release's own modes, so it counts against it.
+    filling = true;
     // Parents come before children in a checked list. Modes are set at the end, so a read-only
     // folder in the release doesn't stop us filling it.
     await eachFile(list.entries, (e) => {
@@ -313,7 +316,7 @@ async function assemble(root: string, m: Manifest, list: FileList, open: OpenAss
     return dest;
   } catch (e) {
     await fs.promises.rm(tmp, { recursive: true, force: true }).catch(() => {});
-    throw tagLocal(e, SETUP_ERRORS);
+    throw tagLocal(e, filling ? MACHINE_ERRORS : SETUP_ERRORS);
   }
 }
 

@@ -217,6 +217,11 @@ describe("delta releases", () => {
     expect(() => checkFileList(list([ok, { path: "l", type: "symlink", link: "l" }, { ...ok, path: "l/x" }]), "r1")).toThrow(/parent/);
     expect(() => checkFileList(list([ok, { path: "l", type: "symlink", link: "../../etc" }]), "r1")).toThrow(/leaves/);
     expect(() => checkFileList(list([ok, { path: "l", type: "symlink", link: "/etc" }]), "r1")).toThrow(/link/);
+    // Each link looks inside on its own; followed through `s`, `d/t` leads out.
+    const chain = [ok, { path: "d", type: "dir", mode: 0o755 }, { path: "d/t", type: "symlink", link: "../s/.." }, { path: "s", type: "symlink", link: "." }];
+    expect(() => checkFileList(list(chain), "r1")).toThrow(/leaves/);
+    const fine = [ok, { path: "d", type: "dir", mode: 0o755 }, { path: "d/t", type: "symlink", link: "../s" }, { path: "s", type: "symlink", link: "d" }];
+    expect(() => checkFileList(list(fine), "r1")).not.toThrow();
     expect(() => checkFileList(list([{ ...ok, path: "x.js" }]), "r1")).toThrow(/server.js/);
   });
 });
