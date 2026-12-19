@@ -30,9 +30,10 @@ HOTPROD_SIGSTORE_IDENTITY=https://github.com/me/my-app/.github/workflows/hotprod
   npx next-hotprod run
 ```
 
-That's it. Every release your workflow publishes goes live a few seconds after the run finishes.
+That's it. Every release your workflow publishes goes live within about 30 seconds, or a few
+seconds with a `HOTPROD_TOKEN` (read-only; GitHub only allows fast checks with one).
 
-Private repo? Add `HOTPROD_TOKEN` (read-only), and consider
+Private repo? The token is required, and consider
 [signing with a key](docs/REFERENCE.md#signing-with-a-key), since keyless signing logs the repo
 name publicly.
 
@@ -47,6 +48,8 @@ name publicly.
   image and fetches nothing, and needs no keys. Remove it to turn them back on.
 - **No tools needed in the image.** Unpacking uses no `tar` binary, so distroless and other slim
   images work.
+- **Rebuilding the image too?** Set `HOTPROD_COMMIT` in it to the commit it was built from. A new
+  instance then runs the image as is when it matches the newest release, with nothing to fetch.
 - **Releases ship as diffs.** Servers reuse unchanged files from what they already have, the baked
   app included, and download and write only what changed; every file's hash is checked first.
 - **Setup is the 3 steps above**: one config line, one workflow file, one start command.
