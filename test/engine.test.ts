@@ -19,15 +19,15 @@ function channel() {
   const dir = tmpdir();
   return {
     dir,
-    async publish(id: string, version: number, mode: Mode = "ok", activateInSeconds?: number) {
+    async publish(id: string, version: number, mode: Mode = "ok", activateInSeconds?: number, commit?: string) {
       const src = tmpdir();
       fakeApp(src, id, mode);
-      await pack({ app: "demo", id, version, privateKey: k.privateKey, outDir: dir, dir: src, activateInSeconds });
+      await pack({ app: "demo", id, version, privateKey: k.privateKey, outDir: dir, dir: src, activateInSeconds, commit });
     },
   };
 }
 
-async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0, bakedMode: Mode = "ok") {
+async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0, bakedMode: Mode = "ok", watchMs = 1_500) {
   const baked = tmpdir();
   fakeApp(baked, "baked", bakedMode);
   const port = freePort();
@@ -40,7 +40,7 @@ async function boot(ch: ReturnType<typeof channel>, root = tmpdir(), skewMs = 0,
     releaseRoot: root,
     source: folderSource(ch.dir, { app: "demo", trust: keyTrust([k.publicKey]) }),
     pollMs: 3_600_000,
-    watchMs: 1_500,
+    watchMs,
     drainMs: 1_000,
     readyMs: 5_000,
     skewMs,
@@ -233,5 +233,53 @@ describe("engine", () => {
     const b = await boot(ch, root);
     expect(b.engine.current()).toBe("r1");
     expect((await get(b.port)).body).toBe("r1");
+  });
+
+  it("opens the port as soon as the boot release is healthy, without waiting for its watch window", async () => {
+    const ch = channel();
+    await ch.publish("r1", 1);
+    const port = freePort();
+    let booted = false;
+    const baked = tmpdir();
+    fakeApp(baked, "baked");
+    const started = startEngine({
+      port,
+      host: "127.0.0.1",
+      bakedDir: baked,
+      bakedId: "baked",
+      releaseRoot: tmpdir(),
+      source: folderSource(ch.dir, { app: "demo", trust: keyTrust([k.publicKey]) }),
+      pollMs: 3_600_000,
+      watchMs: 4_000,
+      readyMs: 5_000,
+      log: () => {},
+    }).then((e) => {
+      booted = true;
+      engines.push(e);
+      return e;
+    });
+    let body: string | undefined;
+    for (let i = 0; i < 100 && !body; i++) {
+      body = await get(port).then((r) => r.body, () => undefined);
+      if (!body) await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(body).toBe("r1");
+    expect(booted).toBe(false); // still inside the watch window
+    await (await started).stop();
+  }, 30_000);
+
+  it("tells the app which release it runs, whether it is baked or hot, and its commit", async () => {
+    const ch = channel();
+    const { engine, port, root } = await boot(ch);
+    expect(JSON.parse((await get(port, "/env")).body)).toMatchObject({ HOTPROD_RELEASE_ID: "baked", HOTPROD_RELEASE_KIND: "baked" });
+    await ch.publish("r1", 1, "ok", undefined, "abc1234");
+    await engine.check();
+    const env = JSON.parse((await get(port, "/env")).body);
+    expect(env).toMatchObject({ HOTPROD_RELEASE_ID: "r1", HOTPROD_RELEASE: "r1", HOTPROD_RELEASE_KIND: "hot", HOTPROD_COMMIT: "abc1234", HOTPROD_RELEASE_VERSION: "1" });
+    await engine.stop();
+    // After a restart, the last good release still knows its commit.
+    fs.rmSync(path.join(ch.dir, "release.json"));
+    const again = await boot(ch, root);
+    expect(JSON.parse((await get(again.port, "/env")).body)).toMatchObject({ HOTPROD_RELEASE_ID: "r1", HOTPROD_COMMIT: "abc1234" });
   });
 });

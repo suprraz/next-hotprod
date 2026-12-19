@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createProxy, type Proxy } from "./proxy.ts";
 import { portPool, startServer, type AppServer } from "./server.ts";
-import { prune, type Offer, type Source } from "./sources/index.ts";
+import { prune, readReleaseInfo, type Offer, type Source } from "./sources/index.ts";
 import { loadState } from "./state.ts";
 
 /**
@@ -77,6 +77,17 @@ type Candidate =
   | { kind: "last-good"; id: string }
   | { kind: "baked" };
 
+/**
+ * Errors that say something about this machine (disk full, read-only or missing folder, missing
+ * program, too many open files), not about the release. They never count toward marking it bad.
+ */
+const LOCAL_ERRORS = new Set(["ENOSPC", "EROFS", "EACCES", "EMFILE", "ENFILE", "EDQUOT"]);
+const isLocalError = (e: unknown) => {
+  const { code, syscall } = (e ?? {}) as { code?: unknown; syscall?: unknown };
+  if (typeof code !== "string") return false;
+  return LOCAL_ERRORS.has(code) || (code === "ENOENT" && typeof syscall === "string" && syscall.startsWith("spawn"));
+};
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
 export const jsonLog: Logger = (level, msg, extra = {}) => console.log(JSON.stringify({ level, src: "hotprod", msg, ...extra }));
@@ -120,17 +131,46 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
   function route(to: AppServer | null) {
     current = to;
     proxy.setTarget(to?.port ?? null);
+    if (to) listen();
+  }
+
+  /**
+   * Opens the public port the first time a healthy server is routed to, at boot that is before its
+   * watch window ends: a slow boot would fail platform health checks (Railway, Render, Fly, App
+   * Runner). The watch still runs, and a failure rolls back to the baked app as after any swap.
+   */
+  let listening: Promise<void> | undefined;
+  function listen() {
+    listening ??= new Promise<void>((resolve, reject) => {
+      proxy.server.once("error", reject);
+      proxy.server.listen(o.port, o.host ?? "0.0.0.0", () => {
+        proxy.server.off("error", reject);
+        log("info", "listening", { port: o.port, release: current?.id });
+        resolve();
+      });
+    });
+    listening.catch(() => {}); // awaited at the end of boot
+  }
+
+  /** What the app is told about itself; commit and kind are what a deploy notice needs. */
+  function releaseEnv(id: string, dir: string): Record<string, string | undefined> {
+    const baked = id === o.bakedId && dir === o.bakedDir;
+    const info = baked ? undefined : readReleaseInfo(dir);
+    return {
+      HOTPROD_RELEASE: id, // older name, kept
+      HOTPROD_RELEASE_ID: id,
+      // "baked": the app in the image (a full deploy); "hot": a release swapped in.
+      HOTPROD_RELEASE_KIND: baked ? "baked" : "hot",
+      // For the baked app, whatever the image set (e.g. HOTPROD_COMMIT at build time) passes through.
+      HOTPROD_COMMIT: baked ? process.env.HOTPROD_COMMIT : info?.commit,
+      HOTPROD_RELEASE_VERSION: info?.version !== undefined ? String(info.version) : undefined,
+    };
   }
 
   async function launch(id: string, dir: string): Promise<AppServer> {
-    const s = await startServer({
-      id,
-      dir,
-      port: await takePort(),
-      healthPath,
-      readyMs,
-      env: { ...process.env, ...o.childEnv?.(id), HOTPROD_RELEASE: id },
-    });
+    const env: NodeJS.ProcessEnv = { ...process.env, ...releaseEnv(id, dir), ...o.childEnv?.(id) };
+    for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
+    const s = await startServer({ id, dir, port: await takePort(), healthPath, readyMs, env });
     live.add(s);
     void s.exited.then(() => live.delete(s));
     s.onCrash = (code, signal) => onCrash(s, code, signal);
@@ -216,7 +256,12 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
       try {
         dir = await offer.install(o.releaseRoot);
       } catch (e) {
-        // Retried on the next polls; after three failed downloads it is marked bad.
+        // Retried on the next polls; after three failed downloads it is marked bad. A problem with
+        // this machine (disk full, unwritable folder) is not the release's fault and never counts.
+        if (isLocalError(e)) {
+          source?.reset?.();
+          throw e;
+        }
         const n = (downloadFailures.get(id) ?? 0) + 1;
         downloadFailures.set(id, n);
         if (n >= 3) fail();
@@ -337,10 +382,11 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     await Promise.all([...live].map(retire));
   }
 
-  // Boot: newest release, else the last good one, else the baked code. The public port opens only
-  // once one of them is healthy, so even a plain TCP health check never sends traffic too early.
+  // Boot: newest release, else the last good one, else the baked code. The public port opens as
+  // soon as one of them is healthy and routed to (see listen), so even a plain TCP health check
+  // never sends traffic too early, and its watch window runs with the port already open.
   if (source) await check();
-  else if (hotDeploysOff) log("info", "hot deploys off (HOTPROD_HOT_DEPLOYS=off): serving the app in the image", {});
+  else if (hotDeploysOff) log("warn", "hot deploys off (HOTPROD_HOT_DEPLOYS=off): serving the app in the image", {});
   const good = state.good;
   if (!current && !hotDeploysOff && good && good !== o.bakedId && fs.existsSync(path.join(o.releaseRoot, good, "server.js"))) {
     try {
@@ -358,13 +404,8 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     }
   }
   try {
-    await new Promise<void>((resolve, reject) => {
-      proxy.server.once("error", reject);
-      proxy.server.listen(o.port, o.host ?? "0.0.0.0", () => {
-        proxy.server.off("error", reject);
-        resolve();
-      });
-    });
+    listen(); // no-op unless every server failed after going live
+    await listening;
   } catch (e) {
     await stop();
     throw e;

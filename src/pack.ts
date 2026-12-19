@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import * as tar from "tar";
 import { checkManifest, ID, signManifest, type Envelope, type Manifest } from "./manifest.ts";
 import { sigstoreSign } from "./trust/sigstore.ts";
 
@@ -26,11 +26,6 @@ export interface PackOptions {
   nextProject?: string;
   dir?: string;
   tarball?: string;
-}
-
-function tar(args: string[]) {
-  const r = spawnSync("tar", args, { stdio: "inherit" });
-  if (r.status !== 0) throw new Error(`tar ${args.join(" ")} failed`);
 }
 
 /** Assemble what `next build` leaves into one runnable folder: standalone + static + public. */
@@ -62,7 +57,8 @@ export async function pack(o: PackOptions): Promise<{ manifest: Manifest; tarbal
       dir = tmp;
     }
     if (!fs.existsSync(path.join(dir, "server.js"))) throw new Error(`${dir} has no server.js`);
-    tar(["-czf", out, "-C", dir, "."]);
+    // node-tar, not the tar binary, so pack works on slim images too. Symlinks stay symlinks.
+    tar.createSync({ gzip: true, file: out, cwd: dir, portable: true }, ["."]);
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   }
   const bytes = fs.readFileSync(out);

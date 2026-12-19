@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- No `tar` program needed: `pack` and unpacking use the bundled `tar` library, so slim images
+  (distroless, App Runner, Alpine-minimal) work. A problem with the machine itself (disk full,
+  read-only folder, missing program) no longer counts toward marking a release bad.
+- At boot the port opens as soon as the first server is healthy, not after its 60 s watch window,
+  so stricter platform health checks (Railway, Render, Fly, App Runner) pass. The watch still runs.
+- `HOTPROD_HOT_DEPLOYS=off` needs no keys, even with `HOTPROD_SOURCE` set. A source with no
+  `HOTPROD_PUBLIC_KEYS` or `HOTPROD_SIGSTORE_IDENTITY` runs the baked app with a warning instead of
+  refusing to start.
+- `HOTPROD_ROOT` defaults to the system temp folder when the home folder is missing or read-only.
+- `exports` has `next-hotprod/cli` and `next-hotprod/package.json`.
+- The app gets `HOTPROD_RELEASE_ID`, `HOTPROD_RELEASE_KIND` (`hot` or `baked`), `HOTPROD_COMMIT`
+  and `HOTPROD_RELEASE_VERSION`. A hot release remembers its commit across restarts.
+
 ## 0.4.0
 
 - `HOTPROD_EVENTS_URL`: posts deploy events (live, failed and rolled back, refused, crashed; one post per server) to a

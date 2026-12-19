@@ -23,6 +23,19 @@ async function release(id: string, version: number, app = "demo") {
 }
 
 describe("folderSource", () => {
+  it("unpacks without a tar program on the machine", async () => {
+    const dir = await release("r1", 1);
+    const offer = await folderSource(dir, { app: "demo", trust: keyTrust([k.publicKey]) }).poll();
+    const PATH = process.env.PATH;
+    process.env.PATH = "/nonexistent";
+    try {
+      const installed = await offer!.install(tmpdir());
+      expect(fs.existsSync(path.join(installed, "server.js"))).toBe(true);
+    } finally {
+      process.env.PATH = PATH;
+    }
+  });
+
   it("offers a verified release and installs it after checking the hash", async () => {
     const dir = await release("r1", 1);
     const s = folderSource(dir, { app: "demo", trust: keyTrust([k.publicKey]) });

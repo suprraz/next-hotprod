@@ -1,13 +1,35 @@
-import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import * as tar from "tar";
 import { ID, verifyEnvelope, type Manifest } from "../manifest.ts";
 import type { Offer, TrustOptions } from "./types.ts";
 
 const MAX_UNSIGNED_TARBALL = 2 * 1024 ** 3;
+
+/** Written beside server.js when a signed release is unpacked, so a restart still knows its commit. */
+export const RELEASE_INFO = ".hotprod-release.json";
+
+export interface ReleaseInfo {
+  id: string;
+  version?: number;
+  commit?: string;
+}
+
+function releaseInfo(m: Partial<Manifest>): ReleaseInfo {
+  return { id: m.id!, version: m.version, commit: m.commit };
+}
+
+/** What a release folder says about itself, if anything. */
+export function readReleaseInfo(dir: string): ReleaseInfo | undefined {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, RELEASE_INFO), "utf8")) as ReleaseInfo;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Turn a `release.json` text into an Offer, or throw. This is the one place a signed source turns
@@ -21,6 +43,7 @@ export async function verifiedOffer(text: string, trust: TrustOptions, openTarba
     version: m.version,
     activateAt: m.activateAt,
     skew: m.skew,
+    commit: m.commit,
     install: (root) => installTarball(root, m.id, () => openTarball(m.id), m),
   };
 }
@@ -34,7 +57,7 @@ export async function installTarball(
   root: string,
   id: string,
   open: () => Promise<Readable>,
-  expected?: Pick<Manifest, "sha256" | "size">,
+  expected?: Pick<Manifest, "sha256" | "size"> & Partial<Manifest>,
 ): Promise<string> {
   if (!ID.test(id)) throw new Error(`bad release id ${id}`);
   const dest = path.join(root, id);
@@ -64,8 +87,11 @@ export async function installTarball(
       if (hash.digest("hex") !== expected.sha256) throw new Error(`release ${id}: sha256 mismatch`);
     }
     await fs.promises.mkdir(tmp, { recursive: true });
-    await run("tar", ["-xzf", tgz, "-C", tmp, "--no-same-owner"]);
+    // node-tar, not the tar binary: slim images (distroless, App Runner) have none. It refuses
+    // absolute paths, `..` and writes through symlinks; strict turns a corrupt archive into an error.
+    await tar.extract({ file: tgz, cwd: tmp, preserveOwner: false, strict: true });
     if (!fs.existsSync(path.join(tmp, "server.js"))) throw new Error(`release ${id} has no server.js`);
+    if (expected) await fs.promises.writeFile(path.join(tmp, RELEASE_INFO), JSON.stringify(releaseInfo({ ...expected, id })));
     await fs.promises.rm(dest, { recursive: true, force: true });
     await fs.promises.rename(tmp, dest);
     return dest;
@@ -75,14 +101,6 @@ export async function installTarball(
   } finally {
     await fs.promises.rm(tgz, { force: true });
   }
-}
-
-function run(cmd: string, args: string[]) {
-  return new Promise<void>((resolve, reject) => {
-    const p = spawn(cmd, args, { stdio: ["ignore", "inherit", "inherit"] });
-    p.on("error", reject);
-    p.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} exited ${code}`))));
-  });
 }
 
 /** Delete unpacked releases in `root` other than the ones named (and leave state files alone). */

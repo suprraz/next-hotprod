@@ -44,7 +44,9 @@ name publicly.
   takes traffic, so autoscaling never serves stale code. Your image stays the same; ship a new
   one only for a Node or OS upgrade.
 - **Off switch.** `HOTPROD_HOT_DEPLOYS=off` turns hot deploys off: the server runs the app in its
-  image and fetches nothing. Remove it to turn them back on.
+  image and fetches nothing, and needs no keys. Remove it to turn them back on.
+- **No tools needed in the image.** Unpacking uses no `tar` binary, so distroless and other slim
+  images work.
 - **Setup is the 3 steps above**: one config line, one workflow file, one start command.
 
 ## More

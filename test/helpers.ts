@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import * as tar from "tar";
 
 export type Mode = "ok" | "never-healthy" | "crash-soon" | "sick-soon";
 
@@ -17,6 +17,10 @@ const http = require("node:http");
 const mode = ${JSON.stringify(mode)}, name = ${JSON.stringify(name)};
 const born = Date.now();
 http.createServer((req, res) => {
+  if (req.url === "/env") {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith("HOTPROD_")));
+    return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(env));
+  }
   const sick = mode === "never-healthy" || (mode === "sick-soon" && Date.now() - born > 300);
   res.writeHead(sick ? 500 : 200).end(name);
 }).listen(Number(process.env.PORT), "127.0.0.1");
@@ -30,8 +34,7 @@ export function tmpdir(prefix = "hotprod-test-") {
 }
 
 export function tgz(dir: string, out: string) {
-  const r = spawnSync("tar", ["-czf", out, "-C", dir, "."]);
-  if (r.status !== 0) throw new Error("tar failed");
+  tar.createSync({ gzip: true, file: out, cwd: dir }, ["."]);
 }
 
 export function get(port: number, p = "/", headers: Record<string, string> = {}): Promise<{ status: number; body: string }> {
