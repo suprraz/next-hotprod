@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - **A full deploy no longer rewrites the image.** Set `HOTPROD_COMMIT` in the image to the commit
   it was built from. At boot, if the newest release was signed with that commit, the server runs
