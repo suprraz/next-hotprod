@@ -17,7 +17,10 @@
   run deletes its empty release. Update your workflow to get this; the old one still works.
   Fast polling needs `HOTPROD_TOKEN` (without one, GitHub counts every poll).
 - A 401 or 403 on a download (rate limited, or the token lost access) no longer counts toward
-  marking a release bad.
+  marking a release bad. For the optional file list and delta it means "use the full tarball"
+  (S3 answers 403 for a missing file).
+- The temp-folder fallback for `HOTPROD_ROOT` (`<tmp>/next-hotprod`) is created private, and
+  refused if another user owns it or can write to it.
 
 ## 0.5.0
 

@@ -108,14 +108,27 @@ export function engineOptionsFromEnv(env: Env = process.env): EngineOptions {
 
 /**
  * ~/.next-hotprod/<app>, unless the home folder is missing or read-only (common in containers):
- * then the same under the system temp folder. Checks the nearest existing folder; creates nothing.
+ * then the same under the system temp folder. Checks the nearest existing folder. The temp folder
+ * is shared with every user of the machine, so `<tmp>/next-hotprod` is created private (0700) and
+ * refused if someone else owns it or can write to it: a release or state.json planted there would run.
  */
 export function defaultRoot(app: string, home: string | undefined = safeHomedir(), tmp = os.tmpdir()): string {
   if (home) {
     const preferred = path.join(home, ".next-hotprod", app);
     if (writable(preferred)) return preferred;
   }
-  return path.join(tmp, "next-hotprod", app);
+  const top = path.join(tmp, "next-hotprod");
+  try {
+    fs.mkdirSync(top, { mode: 0o700 });
+  } catch (e) {
+    if ((e as { code?: string }).code !== "EEXIST") throw e;
+  }
+  const st = fs.lstatSync(top);
+  const uid = process.getuid?.();
+  if (!st.isDirectory() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o022) !== 0) {
+    throw new Error(`${top} is not a private folder of this user; set HOTPROD_ROOT`);
+  }
+  return path.join(top, app);
 }
 
 function safeHomedir(): string | undefined {

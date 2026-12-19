@@ -98,6 +98,14 @@ function transient(e: unknown): boolean {
   const code = err.code ?? err.cause?.code;
   return typeof code === "string" && (NET_ERRORS.has(code) || code.startsWith("UND_ERR_"));
 }
+/**
+ * A 401 or 403 for one file: hosts such as S3 answer 403 for a missing object, so for an optional
+ * file (the file list, the delta) it means "use the full tarball", not "retry later".
+ */
+function refused(e: unknown): boolean {
+  const status = (e as { status?: unknown } | undefined)?.status;
+  return status === 401 || status === 403;
+}
 function tagTransient(e: unknown) {
   if (transient(e)) Object.assign(e as object, { [local]: true });
   return e;
@@ -153,7 +161,7 @@ async function installRelease(root: string, m: Manifest, open: OpenAsset, opts: 
     await download(() => open(`${m.id}.files.json`), listFile, `release ${m.id} file list`, m.files);
     list = checkFileList(await fs.promises.readFile(listFile, "utf8"), m.id);
   } catch (e) {
-    if (isLocalError(e)) throw e;
+    if (isLocalError(e) && !refused(e)) throw e;
     opts.log?.("file list unusable; downloading the whole release", { release: m.id, err: String(e) });
     return full();
   } finally {
@@ -325,7 +333,7 @@ async function assemble(root: string, m: Manifest, list: FileList, open: OpenAss
         left = await fetchInto(`${m.id}.delta.tgz`, m.delta, left);
         stats.from = "delta";
       } catch (e) {
-        if (isLocalError(e) || isMachine(e)) throw e;
+        if ((isLocalError(e) && !refused(e)) || isMachine(e)) throw e;
         opts.log?.("delta unusable; using the full tarball", { release: m.id, err: String(e) });
       }
     }
