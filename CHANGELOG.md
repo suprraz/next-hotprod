@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- The old server now always runs for `HOTPROD_SKEW_MS` after a swap, so background work can finish.
+  Before, one without a `deploymentId` stopped after about a minute.
+- `--no-skew` cuts off every older version, not only the one it replaces.
+
 ## 0.6.0
 
 - **A full deploy no longer rewrites the image.** Set `HOTPROD_COMMIT` in the image to the commit

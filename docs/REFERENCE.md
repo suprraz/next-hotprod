@@ -143,7 +143,7 @@ releases but cannot make a server run its code. New sources are small; see
 | `HOTPROD_POLL_MS` | `30000` | how often to check for a release |
 | `HOTPROD_FAST_POLL_MS` | `5000` | how often to check while a release is being built: GitHub source with `HOTPROD_TOKEN` only (unauthenticated polls count against GitHub's 60 an hour), when the workflow creates the release, still empty, at the start of its run (as the example does). For 15 minutes at most per release; `0` = off |
 | `HOTPROD_WATCH_MS` | `60000` | how long a new release is watched before it counts as good |
-| `HOTPROD_SKEW_MS` | `300000` | how long old pages keep reaching the old server; `0` = off |
+| `HOTPROD_SKEW_MS` | `300000` | how long the old server keeps running after a swap, for old pages and background work; set it longer than your longest job; `0` = off |
 | `HOTPROD_DRAIN_MS` | `300000` | how long in-flight requests may take to finish on the old server |
 | `HOTPROD_EVENTS_URL` | | webhook for deploy events: a release went live, failed and rolled back, was refused, or a server crashed. Posts JSON with a `text` field, so a Slack incoming-webhook URL works as is. Swaps and rollbacks are always sent; a repeating error once an hour. Credentials and query strings are stripped from URLs. Each server posts its own events |
 | `HOTPROD_HOT_DEPLOYS` | `on` | `off`: the switch. Run exactly the app in the image (not a release left on disk) and fetch nothing, with the other settings left in place; no keys needed. Takes effect on restart. With `HOTPROD_SOURCE` set but neither `HOTPROD_PUBLIC_KEYS` nor `HOTPROD_SIGSTORE_IDENTITY`, the server also runs just the app in the image, with a warning |

@@ -42,6 +42,8 @@ export interface Proxy {
    * current backend, so an old page talks to the code that rendered it. `null` removes it.
    */
   pin(deploymentId: string, port: number | null): void;
+  /** Remove every pin. */
+  unpinAll(): void;
 }
 
 export function createProxy(host = "127.0.0.1"): Proxy {
@@ -138,6 +140,9 @@ export function createProxy(host = "127.0.0.1"): Proxy {
     pin(deploymentId, port) {
       if (port === null) pins.delete(deploymentId);
       else pins.set(deploymentId, port);
+    },
+    unpinAll() {
+      pins.clear();
     },
     retire(port) {
       for (const [d, p] of pins) if (p === port) pins.delete(d);

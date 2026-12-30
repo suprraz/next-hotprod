@@ -163,6 +163,25 @@ describe("engine", () => {
     expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r2");
   });
 
+  it("keeps an old server built without a deploymentId running until the window ends", async () => {
+    const ch = channel();
+    const baked = tmpdir();
+    fakeApp(baked, "baked");
+    const file = path.join(baked, "server.js");
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace('"deploymentId"', '"other"'));
+    const port = freePort();
+    const engine = await startEngine({ port, host: "127.0.0.1", bakedDir: baked, bakedId: "baked", releaseRoot: tmpdir(), source: folderSource(ch.dir, { app: "demo", trust: keyTrust([k.publicKey]) }), pollMs: 3_600_000, watchMs: 500, drainMs: 1_000, readyMs: 5_000, skewMs: 3_000, log: () => {} });
+    engines.push(engine);
+    const old = engine.proxy.target()!;
+    await ch.publish("r1", 1);
+    await engine.check();
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect((await get(port)).body).toBe("r1");
+    expect((await get(old)).body).toBe("baked"); // still running, though nothing is sent to it
+    await new Promise((r) => setTimeout(r, 2_500));
+    await expect(get(old)).rejects.toThrow();
+  });
+
   it("a fresh instance with no saved state serves the newest release first, never the baked code", async () => {
     const ch = channel();
     await ch.publish("r1", 1);
@@ -199,6 +218,20 @@ describe("engine", () => {
     await pack({ app: "demo", id: "r2", version: 2, privateKey: k.privateKey, outDir: ch.dir, dir: src, noSkew: true });
     await engine.check();
     expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r2");
+  });
+
+  it("a release signed --no-skew also cuts off versions still pinned from earlier swaps", async () => {
+    const ch = channel();
+    await ch.publish("r1", 1);
+    const { engine, port } = await boot(ch, tmpdir(), 20_000, "ok", 300);
+    await ch.publish("r2", 2);
+    await engine.check();
+    expect((await get(port, "/", { "x-deployment-id": "r1" })).body).toBe("r1");
+    const src = tmpdir();
+    fakeApp(src, "r3");
+    await pack({ app: "demo", id: "r3", version: 3, privateKey: k.privateKey, outDir: ch.dir, dir: src, noSkew: true });
+    await engine.check();
+    for (const id of ["r1", "r2"]) expect((await get(port, "/", { "x-deployment-id": id })).body).toBe("r3");
   });
 
   it("shutting down during the watch window does not mark the release bad", async () => {

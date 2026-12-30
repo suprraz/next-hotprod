@@ -59,7 +59,7 @@ export interface EngineOptions {
   readyMs?: number;
   /** How long a new server is watched, with the old one kept for rollback. Default 60 s. */
   watchMs?: number;
-  /** How long old pages keep reaching the old server after a swap. 0 turns it off. Default 5 min. */
+  /** How long the old server keeps running after a swap, for old pages and background work. 0 turns it off. Default 5 min. */
   skewMs?: number;
   /** How long an old server may take to finish in-flight requests. Default 5 min. */
   drainMs?: number;
@@ -367,6 +367,7 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
         ? prev.deploymentId
         : undefined;
     if (pinned) proxy.pin(pinned, prev!.port);
+    if (offer?.skew === false) proxy.unpinAll(); // earlier swaps may still be pinned
     log("info", "release live", { release: id, previous: prev?.id, ms: Date.now() - t0, boot: !booted });
 
     // 6. watch
@@ -404,12 +405,10 @@ export async function startEngine(o: EngineOptions): Promise<Engine> {
     if (prev) void retireLater(prev, pinned);
   }
 
-  /** After the skew window and the drain, stop the old server and delete unused releases. */
+  /** After the skew window (background work has no request to drain) and the drain, stop the old server and delete unused releases. */
   async function retireLater(prev: AppServer, pinned: string | undefined) {
-    if (pinned) {
-      await sleep(skewMs - watchMs);
-      proxy.pin(pinned, null);
-    }
+    await sleep(skewMs - watchMs);
+    if (pinned) proxy.pin(pinned, null);
     if (!(await proxy.drained(prev.port, drainMs))) {
       log("warn", "old release still busy at drain timeout; stopping it", { release: prev.id });
     }
